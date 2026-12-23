@@ -5,12 +5,23 @@ single Python process, ready for **Render free Web Service**.
 
 Send the bot a video/document → it stores a copy in your bin channel and replies with:
 
-- ▶️ **Watch link** — HTML5 player page (`/watch/<token>`)
-- 🔗 **Direct stream link** (`/stream/<token>`) with HTTP **Range** support (seeking works,
-  works in browsers, VLC, MX Player)
+- ▶️ **Watch link** — custom Anicore player (`/watch/<token>`, Core Orbit theme,
+  custom controls, speed / PiP / fullscreen, thumbnail poster)
+- 🧩 **Embed code** — an `<iframe>` snippet to put the player on your website
+  (`/watch/<token>?embed=1` fills the frame)
 - ⬇️ **Download link** (`/stream/<token>?dl=1`)
 
 Links are HMAC-signed with `SECRET_KEY`, so nobody can guess file IDs.
+
+**Website-only playback** (`EMBED_ONLY=1`, the default): the player and stream
+only load when embedded in an allowed website host (`ALLOWED_EMBED_HOSTS`) or
+requested by the player page itself. Opening a watch/stream link directly, or
+hotlinking it from another site, shows a "Watch on Anicore" page instead.
+Set `EMBED_ONLY=0` to allow direct links again (e.g. for VLC / MX Player).
+
+**Speed:** `kuricrypt` (fast Telegram crypto) + `uvloop` are installed from
+`requirements.txt`, Telegram message lookups are cached across the browser's
+many Range requests, and chunks are prefetched ahead of the viewer.
 
 ## 1. Get your keys
 
@@ -54,7 +65,10 @@ python main.py
 | `BASE_URL` | On non-Render hosts | Public https URL, no trailing slash |
 | `ALLOWED_USER_IDS` | – | Comma-separated user IDs; empty = everyone can use the bot |
 | `LINK_TTL_DAYS` | – | `0` (default) = links never expire |
-| `MAX_STREAMS` | – | Parallel streams (default `3`, good for 512 MB free RAM) |
+| `WEBSITE_URL` | Recommended | Your Anicore website URL (blocked-page button, `/website`) |
+| `EMBED_ONLY` | – | `1` (default) = website-only playback, `0` = direct links allowed |
+| `ALLOWED_EMBED_HOSTS` | – | Hostnames allowed to embed the player (default `muse.ai,anicoreanimes.online,www.anicoreanimes.online`) |
+| `MAX_STREAMS` | – | Parallel streams (default `8`) |
 | `PORT` | – | Set by Render automatically |
 
 ## ⚠️ Render free tier — read this
@@ -65,8 +79,12 @@ python main.py
 - 512 MB RAM / shared CPU: fine for a few viewers, not for heavy public traffic.
   Streaming is chunked (1 MiB) and never loads a whole file into memory.
 - Browser playback depends on the file: **MP4 (H.264/AAC)** plays everywhere;
-  **MKV / HEVC** often won't play in browsers — use the direct link in VLC / MX Player.
+  **MKV / HEVC** often won't play in browsers — upload an MP4 (H.264/AAC) version.
 
 ## Bot commands
 
-`/start` `/help` — how to use · `/ping` — alive check · `/id` — your user/chat IDs
+`/start` `/help` — how to use · `/website` — open Anicore · `/ping` — alive check ·
+`/id` — your user/chat IDs
+
+Commands are **registered automatically on every startup** (`set_bot_commands`),
+so they appear in Telegram's `/` menu with no BotFather setup.

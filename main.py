@@ -5,15 +5,24 @@ A Kurigram (Pyrogram fork) Telegram bot + aiohttp web server in one process,
 made for Render's free Web Service tier.
 
 Send the bot a video/document -> it copies the file to your BIN channel and
-replies with a signed Watch link (HTML5 player page) and a direct stream link.
+replies with a signed Watch link (custom Anicore player) and an embed code.
 The stream endpoint supports HTTP Range requests, so seeking works.
+
+Playback is website-only by default (EMBED_ONLY=1): the player and stream
+only load when embedded in / opened from an allowed website host
+(ALLOWED_EMBED_HOSTS), not when the link is opened directly or hotlinked
+from another site. Set EMBED_ONLY=0 in Render to allow direct links.
 
 Required env vars:  API_ID, API_HASH, BOT_TOKEN, SECRET_KEY
 Recommended:        BIN_CHANNEL_ID  (private channel, bot must be admin)
 Optional:           BASE_URL (defaults to RENDER_EXTERNAL_URL on Render),
+                    WEBSITE_URL (your Anicore website, shown on the
+                    "watch on Anicore" page and by the /website command),
+                    ALLOWED_EMBED_HOSTS (comma separated hostnames),
+                    EMBED_ONLY (1 = website-only playback, 0 = direct links),
                     ALLOWED_USER_IDS (comma separated; empty = everyone),
                     LINK_TTL_DAYS (0 = links never expire),
-                    MAX_STREAMS (parallel streams, default 3),
+                    MAX_STREAMS (parallel streams, default 8),
                     PORT (set automatically by Render)
 """
 
@@ -28,12 +37,13 @@ import os
 import re
 import signal
 import time
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 
 from aiohttp import web
 from pyrogram import Client, filters
 from pyrogram.errors import FloodWait
 from pyrogram.types import (
+    BotCommand,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     LinkPreviewOptions,
@@ -47,6 +57,7 @@ logging.basicConfig(
 log = logging.getLogger("anicore-stream")
 
 CHUNK = 1024 * 1024  # Kurigram streams media in 1 MiB chunks
+PREFETCH_CHUNKS = 6  # chunks fetched ahead of the client while streaming
 
 
 def env(name: str, default: str = "") -> str:
@@ -59,9 +70,19 @@ BOT_TOKEN = env("BOT_TOKEN")
 SECRET_KEY = env("SECRET_KEY")
 BIN_CHANNEL_ID = int(env("BIN_CHANNEL_ID", "0") or 0)
 BASE_URL = (env("BASE_URL") or env("RENDER_EXTERNAL_URL")).rstrip("/")
+WEBSITE_URL = env("WEBSITE_URL").rstrip("/")
+EMBED_ONLY = env("EMBED_ONLY", "1") not in ("0", "false", "False", "")
+ALLOWED_EMBED_HOSTS = {
+    h.strip().lower()
+    for h in env(
+        "ALLOWED_EMBED_HOSTS",
+        "muse.ai,anicoreanimes.online,www.anicoreanimes.online",
+    ).split(",")
+    if h.strip()
+}
 PORT = int(env("PORT", "10000"))
 LINK_TTL_DAYS = int(env("LINK_TTL_DAYS", "0") or 0)
-MAX_STREAMS = max(1, int(env("MAX_STREAMS", "3") or 3))
+MAX_STREAMS = max(1, int(env("MAX_STREAMS", "8") or 8))
 ALLOWED_USER_IDS = {
     int(x) for x in env("ALLOWED_USER_IDS").replace(" ", "").split(",") if x.isdigit()
 }
@@ -80,12 +101,17 @@ bot = Client(
     in_memory=True,          # Render free disk is ephemeral; no session file needed
     skip_updates=False,      # don't drop messages sent while the service slept
     sleep_threshold=60,
-    max_concurrent_transmissions=4,
+    max_concurrent_transmissions=8,
     workers=8,
 )
 
 stream_slots = asyncio.Semaphore(MAX_STREAMS)
 bot_ready = asyncio.Event()
+
+# Browsers fire many Range requests per video; caching the Telegram message
+# lookup keeps each of those requests from paying a Telegram API round-trip.
+_message_cache: dict[str, tuple[float, Message]] = {}
+_thumb_cache: dict[str, bytes] = {}
 
 
 # ---------------------------------------------------------------- signed links
@@ -117,6 +143,35 @@ def links_for(chat_id: int, message_id: int) -> tuple[str, str]:
     return f"{BASE_URL}/watch/{token}", f"{BASE_URL}/stream/{token}"
 
 
+# ------------------------------------------------------------- website-only
+def _referer_host(request: web.Request) -> str:
+    referer = request.headers.get("Referer", "")
+    try:
+        return (urlparse(referer).hostname or "").lower()
+    except ValueError:
+        return ""
+
+
+def embed_allowed(request: web.Request, *, allow_same_origin: bool = False) -> bool:
+    """True when playback may proceed: embedded in an allowed website, or
+    (for the stream/thumb/download) requested by our own player page.
+    Direct link opens and hotlinks from other sites are refused."""
+    if not EMBED_ONLY:
+        return True
+    host = _referer_host(request)
+    if host and (host in ALLOWED_EMBED_HOSTS
+                 or any(host.endswith("." + h) for h in ALLOWED_EMBED_HOSTS)):
+        return True
+    if allow_same_origin and host and host == (request.host or "").split(":")[0].lower():
+        return True
+    return False
+
+
+def frame_ancestors() -> str:
+    hosts = " ".join(f"https://{h} https://*.{h}" for h in sorted(ALLOWED_EMBED_HOSTS))
+    return f"frame-ancestors 'self' {hosts}"
+
+
 # ------------------------------------------------------------------- telegram
 def get_media(message: Message):
     for kind in ("video", "document", "animation", "audio"):
@@ -134,6 +189,12 @@ def media_name(message: Message, media) -> str:
     return f"anicore-{message.id}{ext}"
 
 
+def clean_title(name: str) -> str:
+    title = re.sub(r"\.[A-Za-z0-9]{2,4}$", "", name)
+    title = title.replace("_", " ").replace(".", " ")
+    return re.sub(r"\s+", " ", title).strip() or name
+
+
 def human_size(size: int) -> str:
     for unit in ("B", "KB", "MB", "GB"):
         if size < 1024 or unit == "GB":
@@ -148,15 +209,52 @@ def allowed(message: Message) -> bool:
     )
 
 
+BOT_COMMANDS = [
+    BotCommand("start", "Start the bot and see how it works"),
+    BotCommand("help", "How to get a watch / embed link"),
+    BotCommand("website", "Open the Anicore website"),
+    BotCommand("ping", "Check if the bot is alive"),
+    BotCommand("id", "Show your user ID and this chat ID"),
+]
+
+
+async def register_commands() -> None:
+    """Publish the command list so Telegram shows it automatically in the
+    chat menu (the '/' button) without any BotFather setup."""
+    try:
+        await bot.set_bot_commands(BOT_COMMANDS)
+        log.info("bot commands registered: %s",
+                 ", ".join("/" + c.command for c in BOT_COMMANDS))
+    except Exception:  # noqa: BLE001 - commands are cosmetic, never fatal
+        log.exception("could not register bot commands")
+
+
 @bot.on_message(filters.command(["start", "help"]) & filters.private)
 async def start_cmd(_, message: Message):
     await message.reply_text(
         "👋 **Anicore Stream Bot**\n\n"
         "Send or forward me any video / document file and I'll give you:\n"
-        "▶️ a **Watch link** with an online video player\n"
-        "🔗 a **direct stream link** (works in VLC / MX Player / browsers)\n\n"
-        "Commands: /start  /help  /ping  /id",
+        "▶️ a **Watch link** with the Anicore player\n"
+        "🧩 an **embed code** to put the video on your website\n\n"
+        "Playback is website-only: videos play inside your Anicore "
+        "website, not from a shared direct link.\n\n"
+        "Commands: /start  /help  /website  /ping  /id",
     )
+
+
+@bot.on_message(filters.command("website") & filters.private)
+async def website_cmd(_, message: Message):
+    if WEBSITE_URL:
+        await message.reply_text(
+            f"🌐 **Anicore**\n{WEBSITE_URL}",
+            reply_markup=InlineKeyboardMarkup(
+                [[InlineKeyboardButton("▶️ Open Anicore", url=WEBSITE_URL)]]),
+            link_preview_options=LinkPreviewOptions(is_disabled=True),
+        )
+    else:
+        await message.reply_text(
+            "⚠️ WEBSITE_URL is not set yet. Add it in Render → Environment."
+        )
 
 
 @bot.on_message(filters.command("ping") & filters.private)
@@ -212,22 +310,35 @@ async def media_handler(client: Client, message: Message):
         return
 
     watch_url, stream_url = links_for(chat_id, message_id)
-    buttons = InlineKeyboardMarkup([
-        [InlineKeyboardButton("▶️ Watch Online", url=watch_url)],
-        [InlineKeyboardButton("⬇️ Download", url=f"{stream_url}?dl=1")],
-    ])
+    embed_code = (
+        f'<iframe src="{watch_url}?embed=1" '
+        'style="width:100%;aspect-ratio:16/9;border:0;border-radius:16px" '
+        'allow="autoplay; fullscreen; picture-in-picture" allowfullscreen></iframe>'
+    )
+    buttons = [[InlineKeyboardButton("▶️ Watch Online", url=watch_url)],
+               [InlineKeyboardButton("⬇️ Download", url=f"{stream_url}?dl=1")]]
+    if WEBSITE_URL:
+        buttons.insert(0, [InlineKeyboardButton("🌐 Open Anicore Website",
+                                                url=WEBSITE_URL)])
     await status.edit_text(
-        f"✅ **{name}**\n"
+        f"✅ **{clean_title(name)}**\n"
         f"📦 Size: {human_size(size)}\n\n"
         f"▶️ **Watch:** {watch_url}\n\n"
-        f"🔗 **Direct stream:** `{stream_url}`",
-        reply_markup=buttons,
+        "🧩 **Embed on your website:**\n"
+        f"`{embed_code}`\n\n"
+        "🔒 Playback only works inside your website"
+        + ("" if EMBED_ONLY else " (EMBED_ONLY is off, direct links also work)")
+        + ".",
+        reply_markup=InlineKeyboardMarkup(buttons),
         link_preview_options=LinkPreviewOptions(is_disabled=True),
     )
 
 
 # ------------------------------------------------------------------------ web
 async def fetch_message(token: str):
+    cached = _message_cache.get(token)
+    if cached and cached[0] > time.time():
+        return cached[1]
     parsed = parse_token(token)
     if not parsed:
         raise web.HTTPNotFound(text="Invalid or expired link")
@@ -235,52 +346,268 @@ async def fetch_message(token: str):
     message = await bot.get_messages(chat_id, message_id)
     if message is None or message.empty or get_media(message) is None:
         raise web.HTTPNotFound(text="File not found (it may have been deleted)")
+    if len(_message_cache) > 200:
+        _message_cache.clear()
+    _message_cache[token] = (time.time() + 600, message)
     return message
 
+
+LOGO_HTML = ('<span class="logo">ANIC<span class="ring"><span class="core"></span>'
+             '</span>RE</span>')
 
 PLAYER_PAGE = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{title} — Anicore</title>
+<title>__TITLE__ — Anicore</title>
 <style>
-  *{{box-sizing:border-box}} body{{margin:0;background:#0b0a2e;color:#fff;
-  font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif}}
-  header{{padding:16px 20px;font-weight:800;letter-spacing:.12em}}
-  header .o{{color:#c6f32e}} main{{max-width:960px;margin:0 auto;padding:0 16px 40px}}
-  video{{width:100%;border-radius:16px;background:#000;box-shadow:0 20px 60px rgba(0,0,0,.5)}}
-  h1{{font-size:20px;word-break:break-all}} .meta{{color:#b9b4ff;font-size:14px}}
-  a.btn{{display:inline-block;margin:14px 10px 0 0;padding:11px 18px;border-radius:999px;
-  background:#7c5cff;color:#fff;text-decoration:none;font-weight:700}}
-  a.btn.alt{{background:transparent;border:1px solid #7c5cff}}
-  .note{{color:#8f8ac9;font-size:13px;margin-top:16px;line-height:1.5}}
-</style></head><body>
-<header>ANIC<span class="o">●</span>RE</header>
+  *{box-sizing:border-box} html,body{margin:0;padding:0}
+  body{background:#0b0a2e;color:#fff;min-height:100vh;
+    font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+    background-image:radial-gradient(900px 500px at 85% -10%,rgba(124,92,255,.35),transparent 60%),
+                     radial-gradient(700px 420px at -10% 110%,rgba(198,243,46,.12),transparent 60%)}
+  header{padding:16px 20px}
+  .logo{font-weight:800;letter-spacing:.14em;font-size:20px;display:inline-flex;align-items:center}
+  .logo .ring{width:.82em;height:.82em;border:.11em solid #7c5cff;border-radius:50%;
+    display:inline-flex;align-items:center;justify-content:center;margin:0 .04em;
+    box-shadow:0 0 14px rgba(124,92,255,.8)}
+  .logo .core{width:.34em;height:.34em;border-radius:50%;background:#c6f32e;
+    box-shadow:0 0 10px #c6f32e}
+  main{max-width:960px;margin:0 auto;padding:0 16px 40px}
+  body.embed{background:#000} body.embed header,body.embed .below{display:none}
+  body.embed main{max-width:none;padding:0}
+  .player{position:relative;width:100%;aspect-ratio:16/9;background:#000;
+    border-radius:16px;overflow:hidden;box-shadow:0 20px 60px rgba(0,0,0,.55),
+    0 0 0 1px rgba(124,92,255,.35)}
+  body.embed .player{border-radius:0;box-shadow:none;height:100vh;aspect-ratio:auto}
+  video{width:100%;height:100%;display:block;background:#000}
+  .shade{position:absolute;inset:0;pointer-events:none;opacity:1;transition:opacity .25s;
+    background:linear-gradient(180deg,rgba(11,10,46,.55),transparent 30%,transparent 55%,rgba(11,10,46,.85))}
+  .player.idle .shade,.player.idle .controls,.player.idle .ptitle{opacity:0;pointer-events:none}
+  .player.idle{cursor:none}
+  .ptitle{position:absolute;top:0;left:0;right:0;padding:14px 16px;font-weight:700;
+    font-size:15px;text-shadow:0 2px 8px rgba(0,0,0,.8);transition:opacity .25s;
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .ptitle .logo{font-size:13px;margin-right:10px;vertical-align:middle}
+  .bigplay{position:absolute;inset:0;margin:auto;width:76px;height:76px;border:0;
+    border-radius:50%;background:rgba(124,92,255,.92);color:#fff;font-size:30px;cursor:pointer;
+    box-shadow:0 0 0 6px rgba(198,243,46,.25),0 12px 34px rgba(0,0,0,.5);transition:transform .15s}
+  .bigplay:hover{transform:scale(1.06)} .bigplay[hidden]{display:none}
+  .spinner{position:absolute;inset:0;margin:auto;width:58px;height:58px;border-radius:50%;
+    border:5px solid rgba(124,92,255,.3);border-top-color:#c6f32e;animation:spin .8s linear infinite}
+  .spinner[hidden]{display:none} @keyframes spin{to{transform:rotate(360deg)}}
+  .controls{position:absolute;left:0;right:0;bottom:0;padding:0 14px 10px;transition:opacity .25s}
+  .seekwrap{position:relative;height:18px;display:flex;align-items:center}
+  .track{position:absolute;left:0;right:0;height:5px;border-radius:99px;background:rgba(255,255,255,.22)}
+  .buffered{position:absolute;left:0;height:5px;border-radius:99px;background:rgba(185,180,255,.55);width:0}
+  .played{position:absolute;left:0;height:5px;border-radius:99px;background:#c6f32e;width:0;
+    box-shadow:0 0 8px rgba(198,243,46,.8)}
+  input.seek{position:relative;width:100%;appearance:none;-webkit-appearance:none;background:transparent;
+    height:18px;margin:0;cursor:pointer}
+  input.seek::-webkit-slider-thumb{-webkit-appearance:none;width:15px;height:15px;border-radius:50%;
+    background:#c6f32e;border:2px solid #0b0a2e;box-shadow:0 0 10px rgba(198,243,46,.9)}
+  input.seek::-moz-range-thumb{width:13px;height:13px;border-radius:50%;background:#c6f32e;border:2px solid #0b0a2e}
+  .row{display:flex;align-items:center;gap:6px;margin-top:2px}
+  .row button{background:transparent;border:0;color:#fff;font-size:17px;cursor:pointer;
+    padding:7px 8px;border-radius:10px;line-height:1}
+  .row button:hover{background:rgba(124,92,255,.35)}
+  .row .spacer{flex:1} .time{font-size:13px;color:#d9d5ff;font-variant-numeric:tabular-nums}
+  .speed{font-size:13px!important;font-weight:700;min-width:44px}
+  input.vol{width:74px;accent-color:#c6f32e;cursor:pointer}
+  @media(max-width:560px){input.vol{display:none}.ptitle{font-size:13px}}
+  h1{font-size:20px;line-height:1.35;margin:18px 0 6px}
+  .meta{color:#b9b4ff;font-size:14px}
+  a.btn{display:inline-block;margin:14px 10px 0 0;padding:11px 18px;border-radius:999px;
+    background:#7c5cff;color:#fff;text-decoration:none;font-weight:700}
+  a.btn.alt{background:transparent;border:1px solid #7c5cff}
+  .note{color:#8f8ac9;font-size:13px;margin-top:16px;line-height:1.5}
+</style></head><body class="__BODY_CLASS__">
+<header>__LOGO__</header>
 <main>
-  <video controls autoplay playsinline preload="metadata" src="{stream_url}"></video>
-  <h1>{title}</h1>
-  <div class="meta">{size}</div>
-  <a class="btn" href="{stream_url}?dl=1">⬇ Download</a>
-  <a class="btn alt" href="{stream_url}">Direct stream link</a>
-  <p class="note">If the video does not play in the browser (common with MKV / HEVC files),
-  copy the direct stream link into VLC or MX Player instead.</p>
-</main></body></html>"""
+  <div class="player" id="player">
+    <video id="video" playsinline preload="auto" __POSTER__ src="__STREAM_URL__"></video>
+    <div class="shade"></div>
+    <div class="ptitle">__LOGO__ __TITLE__</div>
+    <button class="bigplay" id="bigplay" aria-label="Play">▶</button>
+    <div class="spinner" id="spinner" hidden></div>
+    <div class="controls" id="controls">
+      <div class="seekwrap">
+        <div class="track"></div><div class="buffered" id="buffered"></div>
+        <div class="played" id="played"></div>
+        <input class="seek" id="seek" type="range" min="0" max="1000" value="0" aria-label="Seek">
+      </div>
+      <div class="row">
+        <button id="play" aria-label="Play or pause">▶</button>
+        <button id="back" aria-label="Back 10 seconds">⏪</button>
+        <button id="fwd" aria-label="Forward 10 seconds">⏩</button>
+        <span class="time"><span id="cur">0:00</span> / <span id="dur">0:00</span></span>
+        <span class="spacer"></span>
+        <button id="mute" aria-label="Mute">🔊</button>
+        <input class="vol" id="vol" type="range" min="0" max="1" step="0.05" value="1" aria-label="Volume">
+        <button class="speed" id="speed" aria-label="Playback speed">1×</button>
+        <button id="pip" aria-label="Picture in picture">🗔</button>
+        <button id="full" aria-label="Fullscreen">⛶</button>
+      </div>
+    </div>
+  </div>
+  <div class="below">
+    <h1>__TITLE__</h1>
+    <div class="meta">__SIZE__</div>
+    <a class="btn" href="__STREAM_URL__?dl=1">⬇ Download</a>
+    __WEBSITE_BTN__
+    <p class="note">Streaming from Anicore. If the video does not play in the
+    browser (common with MKV / HEVC files), it needs an MP4 (H.264 + AAC) version.</p>
+  </div>
+</main>
+<script>
+(function(){
+  var v=document.getElementById('video'),player=document.getElementById('player'),
+      big=document.getElementById('bigplay'),playBtn=document.getElementById('play'),
+      seek=document.getElementById('seek'),played=document.getElementById('played'),
+      buffered=document.getElementById('buffered'),cur=document.getElementById('cur'),
+      dur=document.getElementById('dur'),spin=document.getElementById('spinner'),
+      seeking=false,idleTimer=null;
+  function fmt(s){if(!isFinite(s))return'0:00';s=Math.max(0,Math.floor(s));
+    var h=Math.floor(s/3600),m=Math.floor(s%3600/60),x=s%60;
+    return (h?h+':':'')+(h&&m<10?'0':'')+m+':'+(x<10?'0':'')+x;}
+  function toggle(){if(v.paused)v.play();else v.pause();}
+  function wake(){player.classList.remove('idle');clearTimeout(idleTimer);
+    if(!v.paused)idleTimer=setTimeout(function(){player.classList.add('idle');},2600);}
+  v.addEventListener('play',function(){playBtn.textContent='⏸';big.hidden=true;wake();});
+  v.addEventListener('pause',function(){playBtn.textContent='▶';big.hidden=false;wake();});
+  v.addEventListener('waiting',function(){spin.hidden=false;});
+  v.addEventListener('playing',function(){spin.hidden=true;});
+  v.addEventListener('canplay',function(){spin.hidden=true;});
+  v.addEventListener('loadedmetadata',function(){dur.textContent=fmt(v.duration);});
+  v.addEventListener('timeupdate',function(){
+    cur.textContent=fmt(v.currentTime);
+    if(!seeking&&v.duration){var p=v.currentTime/v.duration;
+      seek.value=Math.round(p*1000);played.style.width=(p*100)+'%';}
+    if(v.buffered.length&&v.duration){
+      buffered.style.width=(v.buffered.end(v.buffered.length-1)/v.duration*100)+'%';}
+  });
+  v.addEventListener('click',toggle);
+  big.addEventListener('click',toggle);
+  playBtn.addEventListener('click',toggle);
+  document.getElementById('back').addEventListener('click',function(){v.currentTime-=10;wake();});
+  document.getElementById('fwd').addEventListener('click',function(){v.currentTime+=10;wake();});
+  seek.addEventListener('input',function(){seeking=true;
+    played.style.width=(seek.value/10)+'%';
+    if(v.duration)cur.textContent=fmt(seek.value/1000*v.duration);});
+  seek.addEventListener('change',function(){seeking=false;
+    if(v.duration)v.currentTime=seek.value/1000*v.duration;wake();});
+  var vol=document.getElementById('vol'),mute=document.getElementById('mute');
+  vol.addEventListener('input',function(){v.volume=vol.value;v.muted=vol.value==0;
+    mute.textContent=v.muted?'🔇':'🔊';});
+  mute.addEventListener('click',function(){v.muted=!v.muted;
+    mute.textContent=v.muted?'🔇':'🔊';});
+  var speeds=[1,1.25,1.5,2,0.5],si=0,speedBtn=document.getElementById('speed');
+  speedBtn.addEventListener('click',function(){si=(si+1)%speeds.length;
+    v.playbackRate=speeds[si];speedBtn.textContent=speeds[si]+'×';wake();});
+  document.getElementById('pip').addEventListener('click',function(){
+    if(document.pictureInPictureElement)document.exitPictureInPicture();
+    else if(v.requestPictureInPicture)v.requestPictureInPicture();});
+  document.getElementById('full').addEventListener('click',function(){
+    if(document.fullscreenElement)document.exitFullscreen();
+    else if(player.requestFullscreen)player.requestFullscreen();
+    else if(v.webkitEnterFullscreen)v.webkitEnterFullscreen();});
+  player.addEventListener('mousemove',wake);
+  player.addEventListener('touchstart',wake,{passive:true});
+  document.addEventListener('keydown',function(e){
+    if(e.code==='Space'){e.preventDefault();toggle();}
+    else if(e.code==='ArrowRight')v.currentTime+=10;
+    else if(e.code==='ArrowLeft')v.currentTime-=10;});
+})();
+</script>
+</body></html>"""
+
+BLOCKED_PAGE = """<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Watch on Anicore</title>
+<style>
+  body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;
+    background:#0b0a2e;color:#fff;text-align:center;padding:24px;
+    font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+    background-image:radial-gradient(800px 460px at 85% -10%,rgba(124,92,255,.4),transparent 60%)}
+  .logo{font-weight:800;letter-spacing:.14em;font-size:30px;display:inline-flex;align-items:center}
+  .logo .ring{width:.82em;height:.82em;border:.11em solid #7c5cff;border-radius:50%;
+    display:inline-flex;align-items:center;justify-content:center;margin:0 .04em;
+    box-shadow:0 0 16px rgba(124,92,255,.8)}
+  .logo .core{width:.34em;height:.34em;border-radius:50%;background:#c6f32e;box-shadow:0 0 10px #c6f32e}
+  p{color:#b9b4ff;line-height:1.6;max-width:420px}
+  a.btn{display:inline-block;margin-top:10px;padding:13px 24px;border-radius:999px;
+    background:#7c5cff;color:#fff;text-decoration:none;font-weight:700}
+</style></head><body><div>
+  __LOGO__
+  <h1>This video plays on Anicore</h1>
+  <p>Playback is only available inside the Anicore website, so direct and
+  shared links don't open the player.</p>
+  __WEBSITE_BTN__
+</div></body></html>"""
+
+
+def website_button(label: str = "▶ Watch on Anicore") -> str:
+    if not WEBSITE_URL:
+        return ""
+    return f'<a class="btn" href="{html.escape(WEBSITE_URL)}">{label}</a>'
 
 
 async def watch_page(request: web.Request) -> web.Response:
-    message = await fetch_message(request.match_info["token"])
+    if not embed_allowed(request):
+        page = (BLOCKED_PAGE.replace("__LOGO__", LOGO_HTML)
+                .replace("__WEBSITE_BTN__", website_button()))
+        return web.Response(text=page, content_type="text/html", status=403,
+                            headers={"Content-Security-Policy": frame_ancestors()})
+    token = request.match_info["token"]
+    message = await fetch_message(token)
     media = get_media(message)
-    page = PLAYER_PAGE.format(
-        title=html.escape(media_name(message, media)),
-        size=human_size(getattr(media, "file_size", 0) or 0),
-        stream_url=f"/stream/{request.match_info['token']}",
-    )
-    return web.Response(text=page, content_type="text/html")
+    name = media_name(message, media)
+    has_poster = bool(getattr(media, "thumbs", None))
+    page = (PLAYER_PAGE
+            .replace("__TITLE__", html.escape(clean_title(name)))
+            .replace("__SIZE__", human_size(getattr(media, "file_size", 0) or 0))
+            .replace("__STREAM_URL__", f"/stream/{token}")
+            .replace("__POSTER__", f'poster="/thumb/{token}"' if has_poster else "")
+            .replace("__BODY_CLASS__", "embed" if request.query.get("embed") else "")
+            .replace("__WEBSITE_BTN__",
+                     website_button("🌐 Anicore Website").replace(
+                         'class="btn"', 'class="btn alt"'))
+            .replace("__LOGO__", LOGO_HTML))
+    return web.Response(text=page, content_type="text/html",
+                        headers={"Content-Security-Policy": frame_ancestors(),
+                                 "Cache-Control": "private, max-age=300"})
+
+
+async def thumb(request: web.Request) -> web.Response:
+    token = request.match_info["token"]
+    if not embed_allowed(request, allow_same_origin=True):
+        raise web.HTTPForbidden(text="Playback is only available on the Anicore website")
+    if token in _thumb_cache:
+        return web.Response(body=_thumb_cache[token], content_type="image/jpeg",
+                            headers={"Cache-Control": "private, max-age=86400"})
+    message = await fetch_message(token)
+    media = get_media(message)
+    thumbs = getattr(media, "thumbs", None) or []
+    if not thumbs:
+        raise web.HTTPNotFound(text="No thumbnail")
+    data = await bot.download_media(thumbs[-1].file_id, in_memory=True)
+    body = data.getvalue() if hasattr(data, "getvalue") else bytes(data or b"")
+    if not body:
+        raise web.HTTPNotFound(text="No thumbnail")
+    if len(_thumb_cache) > 50:
+        _thumb_cache.clear()
+    _thumb_cache[token] = body
+    return web.Response(body=body, content_type="image/jpeg",
+                        headers={"Cache-Control": "private, max-age=86400"})
 
 
 RANGE_RE = re.compile(r"bytes=(\d*)-(\d*)$")
 
 
 async def stream_file(request: web.Request) -> web.StreamResponse:
+    if not embed_allowed(request, allow_same_origin=True):
+        raise web.HTTPForbidden(
+            text="Playback is only available on the Anicore website")
     message = await fetch_message(request.match_info["token"])
     media = get_media(message)
     file_size = getattr(media, "file_size", 0) or 0
@@ -313,7 +640,7 @@ async def stream_file(request: web.Request) -> web.StreamResponse:
         "Content-Type": mime,
         "Accept-Ranges": "bytes",
         "Content-Disposition": f"{disposition}; filename*=UTF-8''{quote(name)}",
-        "Cache-Control": "private, max-age=3600",
+        "Cache-Control": "private, max-age=86400",
     }
     if file_size:
         headers["Content-Length"] = str(length)
@@ -332,9 +659,32 @@ async def stream_file(request: web.Request) -> web.StreamResponse:
     remaining = length
 
     async with stream_slots:
+        # Prefetch pipeline: keep downloading from Telegram while the client
+        # is still receiving the previous chunks, instead of fetch-write-wait.
+        queue: asyncio.Queue = asyncio.Queue(maxsize=PREFETCH_CHUNKS)
+
+        async def producer() -> None:
+            try:
+                async for chunk in bot.stream_media(
+                        message, offset=chunk_offset, limit=chunk_limit):
+                    await queue.put(chunk)
+            except Exception as exc:  # noqa: BLE001 - handed to the consumer
+                await queue.put(exc)
+            finally:
+                await queue.put(None)
+
+        task = asyncio.create_task(producer())
         try:
-            async for chunk in bot.stream_media(
-                    message, offset=chunk_offset, limit=chunk_limit):
+            while remaining > 0:
+                chunk = await queue.get()
+                if chunk is None:
+                    break
+                if isinstance(chunk, Exception):
+                    if isinstance(chunk, FloodWait):
+                        log.warning("FloodWait %ss during stream", chunk.value)
+                    else:
+                        log.warning("stream error: %s", chunk)
+                    break
                 if skip:
                     chunk = chunk[skip:]
                     skip = 0
@@ -342,13 +692,11 @@ async def stream_file(request: web.Request) -> web.StreamResponse:
                     chunk = chunk[:remaining]
                 remaining -= len(chunk)
                 await response.write(chunk)
-                if remaining <= 0:
-                    break
         except (ConnectionResetError, asyncio.CancelledError):
             log.info("client disconnected during stream")
             raise
-        except FloodWait as e:
-            log.warning("FloodWait %ss during stream", e.value)
+        finally:
+            task.cancel()
     return response
 
 
@@ -368,6 +716,7 @@ def build_app() -> web.Application:
     app.router.add_get("/", index)
     app.router.add_get("/health", health)
     app.router.add_get("/watch/{token}", watch_page)
+    app.router.add_get("/thumb/{token}", thumb)
     app.router.add_route("*", "/stream/{token}", stream_file)
     return app
 
@@ -377,12 +726,14 @@ async def main() -> None:
     await runner.setup()
     site = web.TCPSite(runner, "0.0.0.0", PORT)
     await site.start()                      # open the port first (Render health check)
-    log.info("web server listening on :%s  base_url=%s", PORT, BASE_URL or "(not set)")
+    log.info("web server listening on :%s  base_url=%s  embed_only=%s",
+             PORT, BASE_URL or "(not set)", EMBED_ONLY)
 
     await bot.start()
     bot_ready.set()
     me = await bot.get_me()
     log.info("bot started as @%s", me.username)
+    await register_commands()
 
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
@@ -399,4 +750,10 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
+    try:
+        import uvloop
+
+        uvloop.install()  # faster event loop (Kurigram speedup)
+    except ImportError:
+        pass
     asyncio.run(main())

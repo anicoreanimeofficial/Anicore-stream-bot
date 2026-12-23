@@ -19,6 +19,10 @@ services:
         sync: false
       - key: SECRET_KEY
         generateValue: true
+      - key: WEBSITE_URL
+        sync: false
+      - key: EMBED_ONLY
+        value: "1"
       # BASE_URL is optional on Render: RENDER_EXTERNAL_URL is used automatically.
       # - key: BASE_URL
       #   value: https://anicore-stream-bot.onrender.com
