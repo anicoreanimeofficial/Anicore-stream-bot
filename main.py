@@ -33,7 +33,12 @@ from urllib.parse import quote
 from aiohttp import web
 from pyrogram import Client, filters
 from pyrogram.errors import FloodWait
-from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
+from pyrogram.types import (
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    LinkPreviewOptions,
+    Message,
+)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -151,34 +156,31 @@ async def start_cmd(_, message: Message):
         "▶️ a **Watch link** with an online video player\n"
         "🔗 a **direct stream link** (works in VLC / MX Player / browsers)\n\n"
         "Commands: /start  /help  /ping  /id",
-        quote=True,
     )
 
 
 @bot.on_message(filters.command("ping") & filters.private)
 async def ping_cmd(_, message: Message):
-    await message.reply_text("🏓 Pong! Bot and stream server are alive.", quote=True)
+    await message.reply_text("🏓 Pong! Bot and stream server are alive.")
 
 
 @bot.on_message(filters.command("id") & filters.private)
 async def id_cmd(_, message: Message):
     await message.reply_text(
         f"Your user ID: `{message.from_user.id}`\nThis chat ID: `{message.chat.id}`",
-        quote=True,
     )
 
 
 @bot.on_message((filters.video | filters.document | filters.animation | filters.audio))
 async def media_handler(client: Client, message: Message):
     if not allowed(message):
-        await message.reply_text("⛔ You are not allowed to use this bot.", quote=True)
+        await message.reply_text("⛔ You are not allowed to use this bot.")
         return
     if not BASE_URL:
         await message.reply_text(
             "⚠️ BASE_URL is not set, so I can't build links yet. "
             "On Render it is picked up automatically after the first deploy; "
             "otherwise set BASE_URL to your public https URL.",
-            quote=True,
         )
         return
 
@@ -188,7 +190,7 @@ async def media_handler(client: Client, message: Message):
     name = media_name(message, media)
     size = getattr(media, "file_size", 0) or 0
 
-    status = await message.reply_text("⏳ Generating your stream link…", quote=True)
+    status = await message.reply_text("⏳ Generating your stream link…")
     try:
         if BIN_CHANNEL_ID:
             # Copy into the bin channel so the link keeps working even if the
@@ -220,7 +222,7 @@ async def media_handler(client: Client, message: Message):
         f"▶️ **Watch:** {watch_url}\n\n"
         f"🔗 **Direct stream:** `{stream_url}`",
         reply_markup=buttons,
-        disable_web_page_preview=True,
+        link_preview_options=LinkPreviewOptions(is_disabled=True),
     )
 
 
