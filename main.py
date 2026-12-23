@@ -159,11 +159,12 @@ def embed_allowed(request: web.Request, *, allow_same_origin: bool = False,
     Direct link opens and hotlinks from other sites are refused.
 
     Sandboxed site frames (e.g. the Anicore Space in the Muse app) have an
-    opaque origin: their <video> requests arrive with no Referer at all.
-    Those are allowed for media requests only (Sec-Fetch-Dest: video/audio/
-    image) — a direct browser navigation to the stream link sends
-    Sec-Fetch-Dest: document and stays blocked, as does any hotlink whose
-    Referer names a non-allowed site."""
+    opaque origin and may send no Referer, or a runtime Referer host that
+    is not stable enough to allowlist. Media-element requests
+    (Sec-Fetch-Dest: video/audio/image) are therefore allowed regardless of
+    Referer; the HMAC-signed token still gates the file. A direct browser
+    navigation to the stream link sends Sec-Fetch-Dest: document and stays
+    blocked, and the watch page itself remains referer-restricted."""
     if not EMBED_ONLY:
         return True
     host = _referer_host(request)
@@ -172,7 +173,7 @@ def embed_allowed(request: web.Request, *, allow_same_origin: bool = False,
         return True
     if allow_same_origin and host and host == (request.host or "").split(":")[0].lower():
         return True
-    if media and not host:
+    if media:
         dest = request.headers.get("Sec-Fetch-Dest", "").lower()
         if dest in ("video", "audio", "image"):
             return True
