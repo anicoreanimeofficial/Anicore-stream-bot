@@ -662,6 +662,11 @@ async def stream_file(request: web.Request) -> web.StreamResponse:
         "Accept-Ranges": "bytes",
         "Content-Disposition": f"{disposition}; filename*=UTF-8''{quote(name)}",
         "Cache-Control": "private, max-age=86400",
+        # Set here too: this response is prepared (headers sent) inside the
+        # handler, before the CORS middleware could add them.
+        "Access-Control-Allow-Origin": "*",
+        "Access-Control-Expose-Headers":
+            "Content-Range, Content-Length, Accept-Ranges, Content-Type",
     }
     if file_size:
         headers["Content-Length"] = str(length)
