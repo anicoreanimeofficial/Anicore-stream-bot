@@ -1,0 +1,24 @@
+services:
+  - type: web
+    name: anicore-stream-bot
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: python main.py
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.7"
+      - key: API_ID
+        sync: false
+      - key: API_HASH
+        sync: false
+      - key: BOT_TOKEN
+        sync: false
+      - key: BIN_CHANNEL_ID
+        sync: false
+      - key: SECRET_KEY
+        generateValue: true
+      # BASE_URL is optional on Render: RENDER_EXTERNAL_URL is used automatically.
+      # - key: BASE_URL
+      #   value: https://anicore-stream-bot.onrender.com
