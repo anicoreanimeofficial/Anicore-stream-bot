@@ -152,10 +152,18 @@ def _referer_host(request: web.Request) -> str:
         return ""
 
 
-def embed_allowed(request: web.Request, *, allow_same_origin: bool = False) -> bool:
+def embed_allowed(request: web.Request, *, allow_same_origin: bool = False,
+                  media: bool = False) -> bool:
     """True when playback may proceed: embedded in an allowed website, or
     (for the stream/thumb/download) requested by our own player page.
-    Direct link opens and hotlinks from other sites are refused."""
+    Direct link opens and hotlinks from other sites are refused.
+
+    Sandboxed site frames (e.g. the Anicore Space in the Muse app) have an
+    opaque origin: their <video> requests arrive with no Referer at all.
+    Those are allowed for media requests only (Sec-Fetch-Dest: video/audio/
+    image) — a direct browser navigation to the stream link sends
+    Sec-Fetch-Dest: document and stays blocked, as does any hotlink whose
+    Referer names a non-allowed site."""
     if not EMBED_ONLY:
         return True
     host = _referer_host(request)
@@ -164,7 +172,20 @@ def embed_allowed(request: web.Request, *, allow_same_origin: bool = False) -> b
         return True
     if allow_same_origin and host and host == (request.host or "").split(":")[0].lower():
         return True
+    if media and not host:
+        dest = request.headers.get("Sec-Fetch-Dest", "").lower()
+        if dest in ("video", "audio", "image"):
+            return True
     return False
+
+
+def _refuse(request: web.Request) -> web.HTTPForbidden:
+    log.info("refused %s referer=%r sec-fetch-dest=%r origin=%r",
+             request.path, request.headers.get("Referer", ""),
+             request.headers.get("Sec-Fetch-Dest", ""),
+             request.headers.get("Origin", ""))
+    return web.HTTPForbidden(
+        text="Playback is only available on the Anicore website")
 
 
 def frame_ancestors() -> str:
@@ -580,8 +601,8 @@ async def watch_page(request: web.Request) -> web.Response:
 
 async def thumb(request: web.Request) -> web.Response:
     token = request.match_info["token"]
-    if not embed_allowed(request, allow_same_origin=True):
-        raise web.HTTPForbidden(text="Playback is only available on the Anicore website")
+    if not embed_allowed(request, allow_same_origin=True, media=True):
+        raise _refuse(request)
     if token in _thumb_cache:
         return web.Response(body=_thumb_cache[token], content_type="image/jpeg",
                             headers={"Cache-Control": "private, max-age=86400"})
@@ -605,9 +626,8 @@ RANGE_RE = re.compile(r"bytes=(\d*)-(\d*)$")
 
 
 async def stream_file(request: web.Request) -> web.StreamResponse:
-    if not embed_allowed(request, allow_same_origin=True):
-        raise web.HTTPForbidden(
-            text="Playback is only available on the Anicore website")
+    if not embed_allowed(request, allow_same_origin=True, media=True):
+        raise _refuse(request)
     message = await fetch_message(request.match_info["token"])
     media = get_media(message)
     file_size = getattr(media, "file_size", 0) or 0
