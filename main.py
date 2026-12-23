@@ -732,8 +732,32 @@ async def index(_request: web.Request) -> web.Response:
     )
 
 
+@web.middleware
+async def cors_middleware(request: web.Request, handler):
+    """The Anicore website runs in a sandboxed frame with an opaque origin,
+    so browsers CORS-check its stream requests. Answer preflights and tag
+    every response as cross-origin readable (the signed token still gates
+    the file; direct navigations stay blocked by embed_allowed)."""
+    if request.method == "OPTIONS":
+        response = web.Response(status=204)
+    else:
+        try:
+            response = await handler(request)
+        except web.HTTPException as exc:
+            response = exc
+    response.headers["Access-Control-Allow-Origin"] = "*"
+    response.headers["Access-Control-Allow-Methods"] = "GET, HEAD, OPTIONS"
+    response.headers["Access-Control-Allow-Headers"] = "Range, Content-Type"
+    response.headers["Access-Control-Expose-Headers"] = (
+        "Content-Range, Content-Length, Accept-Ranges, Content-Type")
+    response.headers["Access-Control-Max-Age"] = "86400"
+    if isinstance(response, web.HTTPException):
+        raise response
+    return response
+
+
 def build_app() -> web.Application:
-    app = web.Application()
+    app = web.Application(middlewares=[cors_middleware])
     app.router.add_get("/", index)
     app.router.add_get("/health", health)
     app.router.add_get("/watch/{token}", watch_page)
