@@ -1470,6 +1470,19 @@ async def main() -> None:
     log.info("bot started as @%s", me.username)
     await register_commands()
 
+    # Notify admins on every restart (e.g. after a GitHub commit deploy)
+    commit = env("RENDER_GIT_COMMIT")[:7]
+    for uid in (ADMIN_USER_IDS or ALLOWED_USER_IDS):
+        try:
+            await bot.send_message(
+                uid,
+                "🟢 **Bot is online**"
+                + (f"\nCommit: `{commit}`" if commit else "")
+                + "\n/admin · /browse · /titles · /sections",
+            )
+        except Exception:  # noqa: BLE001 - notification is best-effort
+            log.exception("online notification failed for %s", uid)
+
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):
