@@ -1464,7 +1464,14 @@ async def main() -> None:
     log.info("web server listening on :%s  base_url=%s  embed_only=%s",
              PORT, BASE_URL or "(not set)", EMBED_ONLY)
 
-    await bot.start()
+    while True:
+        try:
+            await bot.start()
+            break
+        except FloodWait as e:
+            wait = int(getattr(e, "value", 60)) + 5
+            log.warning("Telegram flood wait: sleeping %ss before login retry", wait)
+            await asyncio.sleep(wait)
     bot_ready.set()
     me = await bot.get_me()
     log.info("bot started as @%s", me.username)
