@@ -242,6 +242,7 @@ BOT_COMMANDS = [
     BotCommand("admin", "Admin panel: add titles/episodes to website"),
     BotCommand("titles", "List website titles"),
     BotCommand("search", "Search AniList: /search one piece"),
+    BotCommand("manage", "Hindi Dub + Schedule manage"),
 ]
 
 
@@ -427,7 +428,10 @@ async def add_episode(message: Message, title_row: dict, stream_url: str):
     eps.append({"n": next_n, "url": stream_url})
     payload = {"title": title_row["title"], "image": title_row.get("image", ""),
                "description": title_row.get("description", ""),
-               "anilist_id": title_row.get("anilist_id", 0), "episodes": eps}
+               "anilist_id": title_row.get("anilist_id", 0), "episodes": eps,
+               "hindi_dub": bool(title_row.get("hindi_dub")),
+               "schedule_day": title_row.get("schedule_day", ""),
+               "schedule_time": title_row.get("schedule_time", "")}
     status, _ = await site_api("PUT", f"/api/admin/titles/{title_row['id']}", payload)
     if status == 200:
         await message.reply_text(
@@ -436,6 +440,55 @@ async def add_episode(message: Message, title_row: dict, stream_url: str):
             link_preview_options=LinkPreviewOptions(is_disabled=True))
     else:
         await message.reply_text("❌ Failed to save episode on website.")
+
+
+@bot.on_message(filters.command("manage") & filters.private)
+async def manage_cmd(_, message: Message):
+    if not await admin_guard(message):
+        return
+    await send_manage(message)
+
+async def send_manage(message: Message):
+    status, data = await site_api("GET", "/api/admin/titles")
+    if status != 200:
+        await message.reply_text("❌ Admin login failed. Check ADMIN_PASSWORD.")
+        return
+    results = data.get("results", [])
+    if not results:
+        await message.reply_text("No titles yet. /search <name> to add one.")
+        return
+    for t in results[:15]:
+        dub = "🇮🇳 Hindi Dub: ON" if t.get("hindi_dub") else "Hindi Dub: OFF"
+        sched = f"{t.get('schedule_day') or 'No day'} {t.get('schedule_time') or ''}".strip()
+        await message.reply_text(
+            f"**{t['title']}**\n{dub} · 🗓 {sched}",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("🇮🇳 Toggle Hindi Dub",
+                                      callback_data=f"adm:dub:{t['id']}"),
+                 InlineKeyboardButton("🗓 Set Schedule",
+                                      callback_data=f"adm:sched:{t['id']}")],
+            ]))
+
+async def update_title_fields(message: Message, title_id: int, **changes):
+    _, data = await site_api("GET", "/api/admin/titles")
+    row = next((t for t in data.get("results", []) if t["id"] == title_id), None)
+    if not row:
+        await message.reply_text("Title not found.")
+        return None
+    import json as _json
+    try:
+        eps = _json.loads(row.get("episodes") or "[]")
+    except Exception:  # noqa: BLE001
+        eps = []
+    payload = {"title": row["title"], "image": row.get("image", ""),
+               "description": row.get("description", ""),
+               "anilist_id": row.get("anilist_id", 0), "episodes": eps,
+               "hindi_dub": bool(row.get("hindi_dub")),
+               "schedule_day": row.get("schedule_day", ""),
+               "schedule_time": row.get("schedule_time", "")}
+    payload.update(changes)
+    status, _ = await site_api("PUT", f"/api/admin/titles/{title_id}", payload)
+    return row if status == 200 else None
 
 @bot.on_callback_query(filters.regex(r"^adm:"))
 async def admin_callback(_, cq):
@@ -470,6 +523,32 @@ async def admin_callback(_, cq):
             await add_episode(cq.message, row, pending["stream_url"])
             _pending.pop(uid, None)
         return
+    if data.startswith("adm:dub:"):
+        tid = int(data.split(":")[2])
+        _, data2 = await site_api("GET", "/api/admin/titles")
+        row = next((t for t in data2.get("results", []) if t["id"] == tid), None)
+        if row:
+            new_val = not bool(row.get("hindi_dub"))
+            await update_title_fields(cq.message, tid, hindi_dub=new_val)
+            await cq.message.reply_text(
+                f"{'🇮🇳' if new_val else '⚪'} **{row['title']}** Hindi Dub "
+                f"{'ON — now in Schedule section' if new_val else 'OFF'}")
+        return
+    if data.startswith("adm:sched:"):
+        tid = int(data.split(":")[2])
+        days = ["Monday","Tuesday","Wednesday","Thursday","Friday","Saturday","Sunday"]
+        await cq.message.reply_text("🗓 Pick upload day:",
+            reply_markup=InlineKeyboardMarkup(
+                [[InlineKeyboardButton(d, callback_data=f"adm:day:{tid}:{d}")]
+                 for d in days]))
+        return
+    if data.startswith("adm:day:"):
+        _, _, tid, day = data.split(":", 3)
+        _pending[uid] = {"step": "sched_time", "title_id": int(tid), "day": day}
+        await cq.message.reply_text(
+            f"🗓 {day} selected. Now send upload time, e.g. `7 PM` "
+            "(or send `skip`):")
+        return
     if data.startswith("adm:ani:"):
         pending = _pending.get(uid, {})
         results = pending.get("search", [])
@@ -497,9 +576,22 @@ async def admin_callback(_, cq):
             await cq.message.reply_text("❌ Failed to add title on website.")
 
 @bot.on_message(filters.private & filters.text & ~filters.command(
-    ["start", "help", "website", "ping", "id", "admin", "titles", "search"]))
+    ["start", "help", "website", "ping", "id", "admin", "titles", "search", "manage"]))
 async def admin_text(_, message: Message):
     pending = _pending.get(message.from_user.id, {})
+    if pending.get("step") == "sched_time" and is_admin(message):
+        time_text = message.text.strip()
+        row = await update_title_fields(
+            message, pending["title_id"], hindi_dub=True,
+            schedule_day=pending["day"],
+            schedule_time="" if time_text.lower() == "skip" else time_text)
+        _pending.pop(message.from_user.id, None)
+        if row:
+            await message.reply_text(
+                f"✅ **{row['title']}** scheduled: {pending['day']}"
+                + ("" if time_text.lower() == "skip" else f" · {time_text}")
+                + "\n🇮🇳 Hindi Dub ON — visible in Schedule section.")
+        return
     if pending.get("step") == "search" and is_admin(message):
         pending.pop("step", None)
         await do_search(message, message.text.strip())
