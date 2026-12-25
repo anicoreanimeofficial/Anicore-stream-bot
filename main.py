@@ -244,6 +244,7 @@ BOT_COMMANDS = [
     BotCommand("search", "Search AniList: /search one piece"),
     BotCommand("manage", "Hindi Dub + Schedule manage"),
     BotCommand("sections", "Manage Trending/Popular/Top sections"),
+    BotCommand("hide", "Hide a title from homepage"),
 ]
 
 
@@ -520,8 +521,20 @@ async def sections_cmd(_, message: Message):
             [[InlineKeyboardButton(f"📌 Pin to {label}",
                                    callback_data=f"sec:pin:{key}")]
              for key, label in SECTIONS.items()] +
-            [[InlineKeyboardButton("🧹 Clear All Pins", callback_data="sec:clear")],
+            [[InlineKeyboardButton("🚫 Hide a Title", callback_data="sec:pin:hidden")],
+             [InlineKeyboardButton("🧹 Clear All Pins", callback_data="sec:clear")],
              [InlineKeyboardButton("🚫 Unhide All", callback_data="sec:unhide")]]))
+
+@bot.on_message(filters.command("hide") & filters.private)
+async def hide_cmd(_, message: Message):
+    if not await admin_guard(message):
+        return
+    _pending[message.from_user.id] = {"step": "sec_search", "section": "hidden"}
+    query = " ".join(message.command[1:]).strip()
+    if query:
+        await do_search(message, query)
+    else:
+        await message.reply_text("🚫 Send anime name to hide from homepage:")
 
 @bot.on_callback_query(filters.regex(r"^(adm|sec):"))
 async def admin_callback(_, cq):
@@ -536,6 +549,8 @@ async def admin_callback(_, cq):
         section = data.split(":")[2]
         _pending[uid] = {"step": "sec_search", "section": section}
         await cq.message.reply_text(
+            "🚫 Send anime name to hide from homepage:"
+            if section == "hidden" else
             f"📌 Send anime name to pin to {SECTIONS[section]}:")
         return
     if data in ("sec:clear", "sec:unhide"):
@@ -559,6 +574,17 @@ async def admin_callback(_, cq):
         title = (m.get("title") or {}).get("english") or \
                 (m.get("title") or {}).get("romaji") or "Untitled"
         cfg = await get_settings()
+        if section == "hidden":
+            hidden = cfg.get("hidden", [])
+            if int(m["id"]) not in hidden:
+                hidden.append(int(m["id"]))
+            cfg["hidden"] = hidden
+            status, _ = await site_api("PUT", "/api/admin/settings", cfg)
+            await cq.message.reply_text(
+                f"🚫 **{title}** hidden from homepage"
+                if status == 200 else "❌ Failed to save.")
+            _pending.pop(uid, None)
+            return
         pins = [x for x in cfg.get(section, []) if x["id"] != int(m["id"])]
         pins.insert(0, {"id": int(m["id"]), "title": title,
                         "image": m.get("image", "")})
@@ -647,7 +673,7 @@ async def admin_callback(_, cq):
             await cq.message.reply_text("❌ Failed to add title on website.")
 
 @bot.on_message(filters.private & filters.text & ~filters.command(
-    ["start", "help", "website", "ping", "id", "admin", "titles", "search", "manage", "sections"]))
+    ["start", "help", "website", "ping", "id", "admin", "titles", "search", "manage", "sections", "hide"]))
 async def admin_text(_, message: Message):
     pending = _pending.get(message.from_user.id, {})
     if pending.get("step") == "sched_time" and is_admin(message):
