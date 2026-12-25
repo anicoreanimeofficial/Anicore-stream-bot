@@ -70,7 +70,9 @@ BOT_TOKEN = env("BOT_TOKEN")
 SECRET_KEY = env("SECRET_KEY")
 BIN_CHANNEL_ID = int(env("BIN_CHANNEL_ID", "0") or 0)
 BASE_URL = (env("BASE_URL") or env("RENDER_EXTERNAL_URL")).rstrip("/")
-WEBSITE_URL = env("WEBSITE_URL").rstrip("/")
+WEBSITE_URL = (env("WEBSITE_URL") or "https://anicoreanimes.online").rstrip("/")
+ADMIN_PASSWORD = env("ADMIN_PASSWORD")
+ADMIN_USER_IDS = {int(x) for x in env("ADMIN_USER_IDS").replace(" ","").split(",") if x.isdigit()}
 EMBED_ONLY = env("EMBED_ONLY", "1") not in ("0", "false", "False", "")
 ALLOWED_EMBED_HOSTS = {
     h.strip().lower()
@@ -237,6 +239,9 @@ BOT_COMMANDS = [
     BotCommand("website", "Open the Anicore website"),
     BotCommand("ping", "Check if the bot is alive"),
     BotCommand("id", "Show your user ID and this chat ID"),
+    BotCommand("admin", "Admin panel: add titles/episodes to website"),
+    BotCommand("titles", "List website titles"),
+    BotCommand("search", "Search AniList: /search one piece"),
 ]
 
 
@@ -291,6 +296,214 @@ async def id_cmd(_, message: Message):
     )
 
 
+
+# ------------------------------------------------------------- admin panel
+_pending: dict[int, dict] = {}   # user_id -> {step, stream_url, title_id}
+
+def is_admin(message: Message) -> bool:
+    uid = message.from_user.id if message.from_user else 0
+    ids = ADMIN_USER_IDS or ALLOWED_USER_IDS
+    return bool(ADMIN_PASSWORD) and (not ids or uid in ids)
+
+async def site_api(method: str, path: str, data: dict | None = None):
+    import aiohttp as _aio
+    async with _aio.ClientSession() as session:
+        async with session.request(method, WEBSITE_URL + path, json=data,
+                headers={"x-admin-password": ADMIN_PASSWORD},
+                timeout=_aio.ClientTimeout(total=30)) as resp:
+            return resp.status, await resp.json(content_type=None)
+
+async def admin_guard(message: Message) -> bool:
+    if not ADMIN_PASSWORD:
+        await message.reply_text(
+            "⚠️ Set ADMIN_PASSWORD in Render → Environment (same password as "
+            "Cloudflare secret), then redeploy.")
+        return False
+    if not is_admin(message):
+        await message.reply_text(
+            "⛔ Admin only. Add your user ID to ADMIN_USER_IDS in Render "
+            f"(your ID: `{message.from_user.id}`).")
+        return False
+    return True
+
+@bot.on_message(filters.command("admin") & filters.private)
+async def admin_cmd(_, message: Message):
+    if not await admin_guard(message):
+        return
+    await message.reply_text(
+        "🛠 **Anicore Admin**\n\n"
+        "Easiest flow:\n"
+        "1️⃣ Send/forward a video file here\n"
+        "2️⃣ Tap **➕ Add to Website**\n"
+        "3️⃣ Pick an existing title, or search AniList for a new one\n"
+        "4️⃣ Episode is added and plays on the site\n\n"
+        "Commands: /titles  /search <name>",
+        reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton("📺 My Titles", callback_data="adm:titles")],
+            [InlineKeyboardButton("🌐 Open Website Admin",
+                                  url=WEBSITE_URL + "/#/admin")],
+        ]))
+
+@bot.on_message(filters.command("titles") & filters.private)
+async def titles_cmd(_, message: Message):
+    if not await admin_guard(message):
+        return
+    await send_titles(message)
+
+async def send_titles(message: Message):
+    try:
+        status, data = await site_api("GET", "/api/admin/titles")
+    except Exception as e:  # noqa: BLE001
+        await message.reply_text(f"❌ Website API error: `{e}`")
+        return
+    if status != 200:
+        await message.reply_text("❌ Admin login failed. ADMIN_PASSWORD in Render "
+                                 "must match the Cloudflare secret.")
+        return
+    results = data.get("results", [])
+    if not results:
+        await message.reply_text("No titles yet. Send a video, then tap "
+                                 "**➕ Add to Website**, or /search <name>.")
+        return
+    import json as _json
+    lines = []
+    buttons = []
+    for t in results[:20]:
+        try:
+            eps = len(_json.loads(t.get("episodes") or "[]"))
+        except Exception:  # noqa: BLE001
+            eps = 0
+        lines.append(f"• **{t['title']}** — {eps} ep(s)")
+        buttons.append([InlineKeyboardButton(
+            f"➕ Ep to {t['title'][:28]}", callback_data=f"adm:pick:{t['id']}")])
+    await message.reply_text("📺 **Website Titles**\n" + "\n".join(lines),
+                             reply_markup=InlineKeyboardMarkup(buttons))
+
+@bot.on_message(filters.command("search") & filters.private)
+async def search_cmd(_, message: Message):
+    if not await admin_guard(message):
+        return
+    query = " ".join(message.command[1:]).strip()
+    if not query:
+        _pending[message.from_user.id] = {"step": "search"}
+        await message.reply_text("🔎 Send the anime name to search AniList:")
+        return
+    await do_search(message, query)
+
+async def do_search(message: Message, query: str):
+    import aiohttp as _aio
+    from urllib.parse import quote as _q
+    url = ("https://consumet-api.onrender.com/meta/anilist/advanced-search"
+           f"?query={_q(query)}&type=ANIME&page=1&perPage=8")
+    try:
+        async with _aio.ClientSession() as session:
+            async with session.get(url, timeout=_aio.ClientTimeout(total=30)) as r:
+                data = await r.json(content_type=None)
+    except Exception as e:  # noqa: BLE001
+        await message.reply_text(f"❌ AniList search failed: `{e}`")
+        return
+    results = data.get("results", [])
+    if not results:
+        await message.reply_text("No AniList results. Try another name.")
+        return
+    _pending.setdefault(message.from_user.id, {})["search"] = results
+    buttons = []
+    for i, m in enumerate(results):
+        name = (m.get("title") or {}).get("english") or \
+               (m.get("title") or {}).get("romaji") or "Untitled"
+        buttons.append([InlineKeyboardButton(
+            f"{name[:36]} ({m.get('releaseDate') or ''})",
+            callback_data=f"adm:ani:{i}")])
+    await message.reply_text("🔎 **AniList results** — tap to add:",
+                             reply_markup=InlineKeyboardMarkup(buttons))
+
+async def add_episode(message: Message, title_row: dict, stream_url: str):
+    import json as _json
+    try:
+        eps = _json.loads(title_row.get("episodes") or "[]")
+    except Exception:  # noqa: BLE001
+        eps = []
+    next_n = max([e.get("n", 0) for e in eps], default=0) + 1
+    eps.append({"n": next_n, "url": stream_url})
+    payload = {"title": title_row["title"], "image": title_row.get("image", ""),
+               "description": title_row.get("description", ""),
+               "anilist_id": title_row.get("anilist_id", 0), "episodes": eps}
+    status, _ = await site_api("PUT", f"/api/admin/titles/{title_row['id']}", payload)
+    if status == 200:
+        await message.reply_text(
+            f"✅ Added **Episode {next_n}** to **{title_row['title']}**\n"
+            f"▶️ {WEBSITE_URL}/#/watch/{title_row['id']}",
+            link_preview_options=LinkPreviewOptions(is_disabled=True))
+    else:
+        await message.reply_text("❌ Failed to save episode on website.")
+
+@bot.on_callback_query(filters.regex(r"^adm:"))
+async def admin_callback(_, cq):
+    uid = cq.from_user.id
+    data = cq.data
+    if not ADMIN_PASSWORD or (ADMIN_USER_IDS or ALLOWED_USER_IDS) and \
+            uid not in (ADMIN_USER_IDS or ALLOWED_USER_IDS):
+        await cq.answer("Admin only", show_alert=True)
+        return
+    await cq.answer()
+    if data == "adm:titles":
+        await send_titles(cq.message)
+        return
+    if data.startswith("adm:add:"):
+        keep = _pending.get(uid, {}).get("stream_url", "")
+        _pending[uid] = {"step": "pick_title", "stream_url": keep}
+        await cq.message.reply_text(
+            "➕ **Add episode to website**\nPick existing title below, "
+            "or /search <name> for a new AniList title.")
+        await send_titles(cq.message)
+        return
+    if data.startswith("adm:pick:"):
+        pending = _pending.get(uid, {})
+        if not pending.get("stream_url"):
+            await cq.message.reply_text(
+                "Send a video first, tap **➕ Add to Website**, then pick the title.")
+            return
+        _, data2 = await site_api("GET", "/api/admin/titles")
+        row = next((t for t in data2.get("results", [])
+                    if t["id"] == int(data.split(":")[2])), None)
+        if row:
+            await add_episode(cq.message, row, pending["stream_url"])
+            _pending.pop(uid, None)
+        return
+    if data.startswith("adm:ani:"):
+        pending = _pending.get(uid, {})
+        results = pending.get("search", [])
+        idx = int(data.split(":")[2])
+        if idx >= len(results):
+            await cq.message.reply_text("Search expired. /search again.")
+            return
+        m = results[idx]
+        title = (m.get("title") or {}).get("english") or \
+                (m.get("title") or {}).get("romaji") or "Untitled"
+        desc = re.sub(r"<[^>]+>", " ", m.get("description") or "").strip()
+        eps = [{"n": 1, "url": pending["stream_url"]}] if pending.get("stream_url") else []
+        status, created = await site_api("POST", "/api/admin/titles", {
+            "title": title, "image": m.get("image", ""), "description": desc,
+            "anilist_id": int(m.get("id") or 0), "episodes": eps})
+        if status == 200:
+            await cq.message.reply_text(
+                f"✅ **{title}** added to website"
+                + (" with Episode 1" if eps else
+                   ". Now send a video and tap ➕ Add to Website.")
+                + f"\n▶️ {WEBSITE_URL}/#/watch/{created.get('id')}",
+                link_preview_options=LinkPreviewOptions(is_disabled=True))
+            _pending.pop(uid, None)
+        else:
+            await cq.message.reply_text("❌ Failed to add title on website.")
+
+@bot.on_message(filters.private & filters.text & ~filters.command(
+    ["start", "help", "website", "ping", "id", "admin", "titles", "search"]))
+async def admin_text(_, message: Message):
+    pending = _pending.get(message.from_user.id, {})
+    if pending.get("step") == "search" and is_admin(message):
+        pending.pop("step", None)
+        await do_search(message, message.text.strip())
+
 @bot.on_message((filters.video | filters.document | filters.animation | filters.audio))
 async def media_handler(client: Client, message: Message):
     if not allowed(message):
@@ -337,7 +550,10 @@ async def media_handler(client: Client, message: Message):
         'style="width:100%;aspect-ratio:16/9;border:0;border-radius:16px" '
         'allow="autoplay; fullscreen; picture-in-picture" allowfullscreen></iframe>'
     )
-    buttons = [[InlineKeyboardButton("▶️ Watch Online", url=watch_url)],
+    if message.from_user:
+        _pending[message.from_user.id] = {"stream_url": stream_url}
+    buttons = [[InlineKeyboardButton("➕ Add to Website", callback_data="adm:add:pending")],
+               [InlineKeyboardButton("▶️ Watch Online", url=watch_url)],
                [InlineKeyboardButton("⬇️ Download", url=f"{stream_url}?dl=1")]]
     if WEBSITE_URL:
         buttons.insert(0, [InlineKeyboardButton("🌐 Open Anicore Website",
