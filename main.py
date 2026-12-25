@@ -243,6 +243,7 @@ BOT_COMMANDS = [
     BotCommand("titles", "List website titles"),
     BotCommand("search", "Search AniList: /search one piece"),
     BotCommand("manage", "Hindi Dub + Schedule manage"),
+    BotCommand("sections", "Manage Trending/Popular/Top sections"),
 ]
 
 
@@ -412,9 +413,10 @@ async def do_search(message: Message, query: str):
     for i, m in enumerate(results):
         name = (m.get("title") or {}).get("english") or \
                (m.get("title") or {}).get("romaji") or "Untitled"
+        prefix = "sec:ani" if _pending.get(message.from_user.id, {}).get("section") else "adm:ani"
         buttons.append([InlineKeyboardButton(
             f"{name[:36]} ({m.get('releaseDate') or ''})",
-            callback_data=f"adm:ani:{i}")])
+            callback_data=f"{prefix}:{i}")])
     await message.reply_text("🔎 **AniList results** — tap to add:",
                              reply_markup=InlineKeyboardMarkup(buttons))
 
@@ -490,7 +492,38 @@ async def update_title_fields(message: Message, title_id: int, **changes):
     status, _ = await site_api("PUT", f"/api/admin/titles/{title_id}", payload)
     return row if status == 200 else None
 
-@bot.on_callback_query(filters.regex(r"^adm:"))
+
+SECTIONS = {"trending": "🔥 Trending", "popular": "⭐ Popular", "top": "🏆 Top Rated"}
+
+async def get_settings():
+    import aiohttp as _aio
+    async with _aio.ClientSession() as session:
+        async with session.get(WEBSITE_URL + "/api/settings",
+                timeout=_aio.ClientTimeout(total=30)) as r:
+            return await r.json(content_type=None)
+
+@bot.on_message(filters.command("sections") & filters.private)
+async def sections_cmd(_, message: Message):
+    if not await admin_guard(message):
+        return
+    cfg = await get_settings()
+    lines = []
+    for key, label in SECTIONS.items():
+        pins = cfg.get(key, [])
+        lines.append(f"{label}: " + (", ".join(x["title"] for x in pins) or "auto"))
+    lines.append(f"🚫 Hidden: {len(cfg.get('hidden', []))} title(s)")
+    await message.reply_text(
+        "🏠 **Homepage Sections**\n" + "\n".join(lines) +
+        "\n\nPin a title = it shows first in that section. "
+        "Rest stays auto from AniList.",
+        reply_markup=InlineKeyboardMarkup(
+            [[InlineKeyboardButton(f"📌 Pin to {label}",
+                                   callback_data=f"sec:pin:{key}")]
+             for key, label in SECTIONS.items()] +
+            [[InlineKeyboardButton("🧹 Clear All Pins", callback_data="sec:clear")],
+             [InlineKeyboardButton("🚫 Unhide All", callback_data="sec:unhide")]]))
+
+@bot.on_callback_query(filters.regex(r"^(adm|sec):"))
 async def admin_callback(_, cq):
     uid = cq.from_user.id
     data = cq.data
@@ -499,6 +532,44 @@ async def admin_callback(_, cq):
         await cq.answer("Admin only", show_alert=True)
         return
     await cq.answer()
+    if data.startswith("sec:pin:"):
+        section = data.split(":")[2]
+        _pending[uid] = {"step": "sec_search", "section": section}
+        await cq.message.reply_text(
+            f"📌 Send anime name to pin to {SECTIONS[section]}:")
+        return
+    if data in ("sec:clear", "sec:unhide"):
+        cfg = await get_settings()
+        if data == "sec:clear":
+            cfg.update({"trending": [], "popular": [], "top": []})
+        else:
+            cfg["hidden"] = []
+        await site_api("PUT", "/api/admin/settings", cfg)
+        await cq.message.reply_text("✅ Done. Homepage updated.")
+        return
+    if data.startswith("sec:ani:"):
+        pending = _pending.get(uid, {})
+        results = pending.get("search", [])
+        section = pending.get("section", "trending")
+        idx = int(data.split(":")[2])
+        if idx >= len(results):
+            await cq.message.reply_text("Search expired. /sections again.")
+            return
+        m = results[idx]
+        title = (m.get("title") or {}).get("english") or \
+                (m.get("title") or {}).get("romaji") or "Untitled"
+        cfg = await get_settings()
+        pins = [x for x in cfg.get(section, []) if x["id"] != int(m["id"])]
+        pins.insert(0, {"id": int(m["id"]), "title": title,
+                        "image": m.get("image", "")})
+        cfg[section] = pins
+        cfg["hidden"] = [h for h in cfg.get("hidden", []) if h != int(m["id"])]
+        status, _ = await site_api("PUT", "/api/admin/settings", cfg)
+        await cq.message.reply_text(
+            f"📌 **{title}** pinned first in {SECTIONS[section]}"
+            if status == 200 else "❌ Failed to save.")
+        _pending.pop(uid, None)
+        return
     if data == "adm:titles":
         await send_titles(cq.message)
         return
@@ -576,7 +647,7 @@ async def admin_callback(_, cq):
             await cq.message.reply_text("❌ Failed to add title on website.")
 
 @bot.on_message(filters.private & filters.text & ~filters.command(
-    ["start", "help", "website", "ping", "id", "admin", "titles", "search", "manage"]))
+    ["start", "help", "website", "ping", "id", "admin", "titles", "search", "manage", "sections"]))
 async def admin_text(_, message: Message):
     pending = _pending.get(message.from_user.id, {})
     if pending.get("step") == "sched_time" and is_admin(message):
@@ -592,7 +663,7 @@ async def admin_text(_, message: Message):
                 + ("" if time_text.lower() == "skip" else f" · {time_text}")
                 + "\n🇮🇳 Hindi Dub ON — visible in Schedule section.")
         return
-    if pending.get("step") == "search" and is_admin(message):
+    if pending.get("step") in ("search", "sec_search") and is_admin(message):
         pending.pop("step", None)
         await do_search(message, message.text.strip())
 
