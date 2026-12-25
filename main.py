@@ -357,7 +357,7 @@ async def admin_cmd(_, message: Message):
         reply_markup=InlineKeyboardMarkup([
             [InlineKeyboardButton("📺 My Titles", callback_data="adm:titles")],
             [InlineKeyboardButton("🌐 Open Website Admin",
-                                  url=WEBSITE_URL + "/#/admin")],
+                                  url=WEBSITE_URL + "/admin")],
             CANCEL_BTN,
         ]))
 
@@ -478,7 +478,7 @@ async def add_episode(message: Message, title_row: dict, stream_url: str):
     if status == 200:
         await message.reply_text(
             f"✅ Added **Episode {next_n}** to **{title_row['title']}**\n"
-            f"▶️ {WEBSITE_URL}/#/watch/{title_row['id']}",
+            f"▶️ {WEBSITE_URL}/watch/{title_row['id']}",
             link_preview_options=LinkPreviewOptions(is_disabled=True))
     else:
         await message.reply_text("❌ Failed to save episode on website.")
@@ -688,7 +688,7 @@ async def admin_callback(_, cq):
         dub = "🇮🇳 Hindi Dub ON" if row and row.get("hindi_dub") else "Hindi Dub OFF"
         await edit_or_reply(cq.message,
             f"🖼 **{title}**\n{eps} episode(s) added · {dub}\n"
-            f"▶️ {WEBSITE_URL}/#/anime/{aid}",
+            f"▶️ {WEBSITE_URL}/anime/{aid}",
             [[InlineKeyboardButton("➕ Add Episode",
                                    callback_data=f"adm:posterep:{aid}")],
              [InlineKeyboardButton("🇮🇳 Toggle Hindi Dub",
@@ -913,7 +913,7 @@ async def admin_callback(_, cq):
                 f"✅ **{title}** added to website"
                 + (" with Episode 1" if eps else
                    ". Now send a video and tap ➕ Add to Website.")
-                + f"\n▶️ {WEBSITE_URL}/#/anime/{m.get('id')}")
+                + f"\n▶️ {WEBSITE_URL}/anime/{m.get('id')}")
             _pending.pop(uid, None)
         else:
             await edit_or_reply(cq.message,
