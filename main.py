@@ -72,6 +72,7 @@ BIN_CHANNEL_ID = int(env("BIN_CHANNEL_ID", "0") or 0)
 BASE_URL = (env("BASE_URL") or env("RENDER_EXTERNAL_URL")).rstrip("/")
 WEBSITE_URL = (env("WEBSITE_URL") or "https://anicoreanimes.online").rstrip("/")
 ADMIN_PASSWORD = env("ADMIN_PASSWORD")
+SESSION_STRING = env("SESSION_STRING")
 ADMIN_USER_IDS = {int(x) for x in env("ADMIN_USER_IDS").replace(" ","").split(",") if x.isdigit()}
 EMBED_ONLY = env("EMBED_ONLY", "1") not in ("0", "false", "False", "")
 ALLOWED_EMBED_HOSTS = {
@@ -100,7 +101,8 @@ bot = Client(
     api_id=int(API_ID),
     api_hash=API_HASH,
     bot_token=BOT_TOKEN,
-    in_memory=True,          # Render free disk is ephemeral; no session file needed
+    session_string=SESSION_STRING or None,
+    in_memory=not SESSION_STRING,  # saved session avoids re-login flood waits
     skip_updates=False,      # don't drop messages sent while the service slept
     sleep_threshold=60,
     max_concurrent_transmissions=8,
@@ -1489,6 +1491,19 @@ async def main() -> None:
             )
         except Exception:  # noqa: BLE001 - notification is best-effort
             log.exception("online notification failed for %s", uid)
+
+    if not SESSION_STRING:
+        try:
+            exported = await bot.export_session_string()
+            for uid in (ADMIN_USER_IDS or ALLOWED_USER_IDS):
+                await bot.send_message(
+                    uid,
+                    "🔐 **Save this session** in Render → Environment as "
+                    "`SESSION_STRING`, then redeploy once. After that restarts "
+                    "won't re-login / flood-wait.\n\n"
+                    f"`{exported}`\n\n⚠️ Keep it secret, like a password.")
+        except Exception:  # noqa: BLE001
+            log.exception("session export failed")
 
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
