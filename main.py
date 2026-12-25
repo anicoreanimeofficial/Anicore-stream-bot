@@ -249,6 +249,7 @@ BOT_COMMANDS = [
     BotCommand("hide", "Hide a title from homepage"),
     BotCommand("cancel", "Cancel current action"),
     BotCommand("browse", "Manage existing homepage posters"),
+    BotCommand("session", "Get saved session string (admin)"),
 ]
 
 
@@ -343,6 +344,24 @@ async def admin_guard(message: Message) -> bool:
             f"(your ID: `{message.from_user.id}`).")
         return False
     return True
+
+@bot.on_message(filters.command("session") & filters.private)
+async def session_cmd(_, message: Message):
+    if not await admin_guard(message):
+        return
+    if SESSION_STRING:
+        await message.reply_text("✅ SESSION_STRING already set in Render. "
+                                 "Restarts reuse it, no re-login.")
+        return
+    try:
+        exported = await bot.export_session_string()
+    except Exception as e:  # noqa: BLE001
+        await message.reply_text(f"❌ Session export failed: `{e}`")
+        return
+    await message.reply_text(
+        "🔐 Add in Render → Environment:\n"
+        "`SESSION_STRING` = below string, save + redeploy once.\n\n"
+        f"`{exported}`\n\n⚠️ Keep secret, like a password.")
 
 @bot.on_message(filters.command("admin") & filters.private)
 async def admin_cmd(_, message: Message):
@@ -936,7 +955,7 @@ async def admin_callback(_, cq):
         return
 
 @bot.on_message(filters.private & filters.text & ~filters.command(
-    ["start", "help", "website", "ping", "id", "admin", "titles", "search", "manage", "sections", "hide", "cancel", "browse"]))
+    ["start", "help", "website", "ping", "id", "admin", "titles", "search", "manage", "sections", "hide", "cancel", "browse", "session"]))
 async def admin_text(_, message: Message):
     pending = _pending.get(message.from_user.id, {})
     if pending.get("step") == "edit_title" and is_admin(message):
