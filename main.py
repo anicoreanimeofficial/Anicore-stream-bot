@@ -1068,15 +1068,15 @@ PLAYER_PAGE = """<!doctype html>
 <title>__TITLE__ — Anicore</title>
 <style>
   *{box-sizing:border-box} html,body{margin:0;padding:0}
-  body{background:#0b0a2e;color:#fff;min-height:100vh;
+  body{background:#0a0a0e;color:#fff;min-height:100vh;
     font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
-    background-image:radial-gradient(900px 500px at 85% -10%,rgba(124,92,255,.35),transparent 60%),
-                     radial-gradient(700px 420px at -10% 110%,rgba(198,243,46,.12),transparent 60%)}
+    background-image:radial-gradient(900px 500px at 85% -10%,rgba(124,92,255,.16),transparent 60%),
+                     radial-gradient(700px 420px at -10% 110%,rgba(198,243,46,.08),transparent 60%)}
   header{padding:16px 20px}
   .logo{font-weight:800;letter-spacing:.14em;font-size:20px;display:inline-flex;align-items:center}
-  .logo .ring{width:.82em;height:.82em;border:.11em solid #7c5cff;border-radius:50%;
+  .logo .ring{width:.82em;height:.82em;border:.11em solid #fff;border-radius:50%;
     display:inline-flex;align-items:center;justify-content:center;margin:0 .04em;
-    box-shadow:0 0 14px rgba(124,92,255,.8)}
+    box-shadow:none}
   .logo .core{width:.34em;height:.34em;border-radius:50%;background:#c6f32e;
     box-shadow:0 0 10px #c6f32e}
   main{max-width:960px;margin:0 auto;padding:0 16px 40px}
@@ -1084,7 +1084,7 @@ PLAYER_PAGE = """<!doctype html>
   body.embed main{max-width:none;padding:0}
   .player{position:relative;width:100%;aspect-ratio:16/9;background:#000;
     border-radius:16px;overflow:hidden;box-shadow:0 20px 60px rgba(0,0,0,.55),
-    0 0 0 1px rgba(124,92,255,.35)}
+    0 0 0 1px rgba(255,255,255,.14)}
   body.embed .player{border-radius:0;box-shadow:none;height:100vh;aspect-ratio:auto}
   video{width:100%;height:100%;display:block;background:#000}
   .shade{position:absolute;inset:0;pointer-events:none;opacity:1;transition:opacity .25s;
@@ -1096,7 +1096,7 @@ PLAYER_PAGE = """<!doctype html>
     white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .ptitle .logo{font-size:13px;margin-right:10px;vertical-align:middle}
   .bigplay{position:absolute;inset:0;margin:auto;width:76px;height:76px;border:0;
-    border-radius:50%;background:rgba(124,92,255,.92);color:#fff;font-size:30px;cursor:pointer;
+    border-radius:50%;background:rgba(255,255,255,.94);color:#0a0a0e;color:#fff;font-size:30px;cursor:pointer;
     box-shadow:0 0 0 6px rgba(198,243,46,.25),0 12px 34px rgba(0,0,0,.5);transition:transform .15s}
   .bigplay:hover{transform:scale(1.06)} .bigplay[hidden]{display:none}
   .spinner{position:absolute;inset:0;margin:auto;width:58px;height:58px;border-radius:50%;
@@ -1124,8 +1124,8 @@ PLAYER_PAGE = """<!doctype html>
   h1{font-size:20px;line-height:1.35;margin:18px 0 6px}
   .meta{color:#b9b4ff;font-size:14px}
   a.btn{display:inline-block;margin:14px 10px 0 0;padding:11px 18px;border-radius:999px;
-    background:#7c5cff;color:#fff;text-decoration:none;font-weight:700}
-  a.btn.alt{background:transparent;border:1px solid #7c5cff}
+    background:#c6f32e;color:#fff;text-decoration:none;font-weight:700}
+  a.btn.alt{background:transparent;border:1px solid #c6f32e}
   .note{color:#8f8ac9;font-size:13px;margin-top:16px;line-height:1.5}
 </style></head><body class="__BODY_CLASS__">
 <header>__LOGO__</header>
@@ -1233,17 +1233,17 @@ BLOCKED_PAGE = """<!doctype html>
 <title>Watch on Anicore</title>
 <style>
   body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;
-    background:#0b0a2e;color:#fff;text-align:center;padding:24px;
+    background:#0a0a0e;color:#fff;text-align:center;padding:24px;
     font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
     background-image:radial-gradient(800px 460px at 85% -10%,rgba(124,92,255,.4),transparent 60%)}
   .logo{font-weight:800;letter-spacing:.14em;font-size:30px;display:inline-flex;align-items:center}
-  .logo .ring{width:.82em;height:.82em;border:.11em solid #7c5cff;border-radius:50%;
+  .logo .ring{width:.82em;height:.82em;border:.11em solid #fff;border-radius:50%;
     display:inline-flex;align-items:center;justify-content:center;margin:0 .04em;
     box-shadow:0 0 16px rgba(124,92,255,.8)}
   .logo .core{width:.34em;height:.34em;border-radius:50%;background:#c6f32e;box-shadow:0 0 10px #c6f32e}
   p{color:#b9b4ff;line-height:1.6;max-width:420px}
   a.btn{display:inline-block;margin-top:10px;padding:13px 24px;border-radius:999px;
-    background:#7c5cff;color:#fff;text-decoration:none;font-weight:700}
+    background:#c6f32e;color:#fff;text-decoration:none;font-weight:700}
 </style></head><body><div>
   __LOGO__
   <h1>This video plays on Anicore</h1>
