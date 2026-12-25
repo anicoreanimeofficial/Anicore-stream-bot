@@ -406,8 +406,13 @@ async def send_titles(message: Message, edit: bool = False):
             InlineKeyboardButton("✏️ Edit", callback_data=f"adm:edit:{t['id']}"),
             InlineKeyboardButton("🗑", callback_data=f"adm:del:{t['id']}"),
         ])
+    buttons.append([InlineKeyboardButton("🖼 Browse Existing Posters",
+                                         callback_data="adm:browse:trending"),
+                    InlineKeyboardButton("🧹 Remove Duplicates",
+                                         callback_data="adm:dedupe")])
     buttons.append(CANCEL_BTN)
-    text = "📺 **Website Titles**\n" + "\n".join(lines)
+    text = ("📺 **Your Added Titles** (existing hero/trending posters: "
+            "tap Browse below)\n" + "\n".join(lines))
     if edit:
         await edit_or_reply(message, text, buttons)
     else:
@@ -668,6 +673,13 @@ async def admin_callback(_, cq):
         await cq.answer("Admin only", show_alert=True)
         return
     await cq.answer()
+    if data == "adm:dedupe":
+        status, result = await site_api("POST", "/api/admin/dedupe", {})
+        await edit_or_reply(cq.message,
+            f"🧹 Removed {result.get('removed',0)} duplicate(s)."
+            if status == 200 else "❌ Cleanup failed.")
+        await send_titles(cq.message)
+        return
     if data.startswith("adm:browse:"):
         await send_browse(cq.message, data.split(":")[2], edit=True)
         return
