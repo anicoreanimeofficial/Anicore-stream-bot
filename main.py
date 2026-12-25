@@ -447,10 +447,17 @@ async def do_search(message: Message, query: str):
         prefix = "sec:ani" if _pending.get(message.from_user.id, {}).get("section") else "adm:ani"
         buttons.append([InlineKeyboardButton(
             f"{name[:36]} ({m.get('releaseDate') or ''})",
-            callback_data=f"{prefix}:{i}")])
+            callback_data=f"{prefix}:{m.get('id')}")])
     buttons.append(CANCEL_BTN)
     await message.reply_text("🔎 **AniList results** — tap to add:",
                              reply_markup=InlineKeyboardMarkup(buttons))
+
+async def fetch_anilist(anilist_id: str):
+    import aiohttp as _aio
+    url = f"https://consumet-api.onrender.com/meta/anilist/data/{anilist_id}"
+    async with _aio.ClientSession() as session:
+        async with session.get(url, timeout=_aio.ClientTimeout(total=30)) as r:
+            return await r.json(content_type=None)
 
 async def add_episode(message: Message, title_row: dict, stream_url: str):
     import json as _json
@@ -634,13 +641,12 @@ async def admin_callback(_, cq):
         return
     if data.startswith("sec:ani:"):
         pending = _pending.get(uid, {})
-        results = pending.get("search", [])
         section = pending.get("section", "trending")
-        idx = int(data.split(":")[2])
-        if idx >= len(results):
-            await cq.message.reply_text("Search expired. /sections again.")
+        try:
+            m = await fetch_anilist(data.split(":")[2])
+        except Exception:  # noqa: BLE001
+            await edit_or_reply(cq.message, "❌ AniList fetch failed. Try again.")
             return
-        m = results[idx]
         title = (m.get("title") or {}).get("english") or \
                 (m.get("title") or {}).get("romaji") or "Untitled"
         cfg = await get_settings()
@@ -652,7 +658,7 @@ async def admin_callback(_, cq):
             status, _ = await site_api("PUT", "/api/admin/settings", cfg)
             await edit_or_reply(cq.message,
                 f"🚫 **{title}** hidden from homepage"
-                if status == 200 else "❌ Failed to save.")
+                if status == 200 else "❌ Failed to save. Check ADMIN_PASSWORD match.")
             _pending.pop(uid, None)
             return
         pins = [x for x in cfg.get(section, []) if x["id"] != int(m["id"])]
@@ -663,7 +669,7 @@ async def admin_callback(_, cq):
         status, _ = await site_api("PUT", "/api/admin/settings", cfg)
         await edit_or_reply(cq.message,
             f"📌 **{title}** pinned first in {SECTIONS[section]}"
-            if status == 200 else "❌ Failed to save.")
+            if status == 200 else "❌ Failed to save. Check ADMIN_PASSWORD match.")
         _pending.pop(uid, None)
         return
     if data == "adm:titles":
@@ -715,12 +721,11 @@ async def admin_callback(_, cq):
         return
     if data.startswith("adm:ani:"):
         pending = _pending.get(uid, {})
-        results = pending.get("search", [])
-        idx = int(data.split(":")[2])
-        if idx >= len(results):
-            await cq.message.reply_text("Search expired. /search again.")
+        try:
+            m = await fetch_anilist(data.split(":")[2])
+        except Exception:  # noqa: BLE001
+            await edit_or_reply(cq.message, "❌ AniList fetch failed. Try again.")
             return
-        m = results[idx]
         title = (m.get("title") or {}).get("english") or \
                 (m.get("title") or {}).get("romaji") or "Untitled"
         desc = re.sub(r"<[^>]+>", " ", m.get("description") or "").strip()
@@ -733,11 +738,13 @@ async def admin_callback(_, cq):
                 f"✅ **{title}** added to website"
                 + (" with Episode 1" if eps else
                    ". Now send a video and tap ➕ Add to Website.")
-                + f"\n▶️ {WEBSITE_URL}/#/watch/{created.get('id')}",
-                link_preview_options=LinkPreviewOptions(is_disabled=True))
+                + f"\n▶️ {WEBSITE_URL}/#/anime/{m.get('id')}")
             _pending.pop(uid, None)
         else:
-            await cq.message.reply_text("❌ Failed to add title on website.")
+            await edit_or_reply(cq.message,
+                "❌ Failed to add. ADMIN_PASSWORD in Render must match "
+                "Cloudflare secret.")
+        return
 
 @bot.on_message(filters.private & filters.text & ~filters.command(
     ["start", "help", "website", "ping", "id", "admin", "titles", "search", "manage", "sections", "hide", "cancel"]))
