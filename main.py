@@ -246,6 +246,7 @@ BOT_COMMANDS = [
     BotCommand("sections", "Manage Trending/Popular/Top sections"),
     BotCommand("hide", "Hide a title from homepage"),
     BotCommand("cancel", "Cancel current action"),
+    BotCommand("browse", "Manage existing homepage posters"),
 ]
 
 
@@ -583,6 +584,81 @@ async def hide_cmd(_, message: Message):
     else:
         await message.reply_text("🚫 Send anime name to hide from homepage:")
 
+
+async def ensure_title(anilist_id: int):
+    """Find custom title row for AniList id, or create it from AniList data."""
+    _, data = await site_api("GET", "/api/admin/titles")
+    row = next((t for t in data.get("results", [])
+                if int(t.get("anilist_id") or 0) == anilist_id), None)
+    if row:
+        return row
+    m = await fetch_anilist(str(anilist_id))
+    title = (m.get("title") or {}).get("english") or \
+            (m.get("title") or {}).get("romaji") or "Untitled"
+    desc = re.sub(r"<[^>]+>", " ", m.get("description") or "").strip()
+    status, created = await site_api("POST", "/api/admin/titles", {
+        "title": title, "image": m.get("image", ""), "description": desc,
+        "anilist_id": anilist_id, "episodes": []})
+    if status != 200:
+        return None
+    _, data = await site_api("GET", "/api/admin/titles")
+    return next((t for t in data.get("results", [])
+                 if t["id"] == created.get("id")), None)
+
+@bot.on_message(filters.command("browse") & filters.private)
+async def browse_cmd(_, message: Message):
+    if not await admin_guard(message):
+        return
+    await send_browse(message, "trending")
+
+async def send_browse(message: Message, section: str, edit: bool = False):
+    import aiohttp as _aio
+    routes = {"trending": "trending", "popular": "popular"}
+    if section in routes:
+        url = (f"https://consumet-api.onrender.com/meta/anilist/{routes[section]}"
+               "?page=1&perPage=12")
+    else:
+        from urllib.parse import quote as _q
+        url = ("https://consumet-api.onrender.com/meta/anilist/advanced-search"
+               f"?type=ANIME&sort={_q('[\"SCORE_DESC\"]')}&page=1&perPage=12")
+    try:
+        async with _aio.ClientSession() as session:
+            async with session.get(url, timeout=_aio.ClientTimeout(total=30)) as r:
+                data = await r.json(content_type=None)
+    except Exception as e:  # noqa: BLE001
+        await message.reply_text(f"❌ Fetch failed: `{e}`")
+        return
+    results = data.get("results", [])
+    _, mine = await site_api("GET", "/api/admin/titles")
+    my_ids = {int(t.get("anilist_id") or 0): t for t in mine.get("results", [])}
+    import json as _json
+    buttons = [[
+        InlineKeyboardButton("🔥 Trending", callback_data="adm:browse:trending"),
+        InlineKeyboardButton("⭐ Popular", callback_data="adm:browse:popular"),
+        InlineKeyboardButton("🏆 Top", callback_data="adm:browse:top"),
+    ]]
+    for m in results:
+        name = (m.get("title") or {}).get("english") or \
+               (m.get("title") or {}).get("romaji") or "Untitled"
+        row = my_ids.get(int(m["id"]))
+        eps = 0
+        if row:
+            try:
+                eps = len(_json.loads(row.get("episodes") or "[]"))
+            except Exception:  # noqa: BLE001
+                eps = 0
+        mark = f" · {eps} ep" if eps else ""
+        dub = " 🇮🇳" if row and row.get("hindi_dub") else ""
+        buttons.append([InlineKeyboardButton(
+            f"{name[:34]}{mark}{dub}", callback_data=f"adm:poster:{m['id']}")])
+    buttons.append(CANCEL_BTN)
+    text = (f"🖼 **Existing Posters — {SECTIONS[section]}**\n"
+            "Tap a poster to manage it / add episodes:")
+    if edit:
+        await edit_or_reply(message, text, buttons)
+    else:
+        await message.reply_text(text, reply_markup=InlineKeyboardMarkup(buttons))
+
 @bot.on_callback_query(filters.regex(r"^(adm|sec):"))
 async def admin_callback(_, cq):
     uid = cq.from_user.id
@@ -592,6 +668,105 @@ async def admin_callback(_, cq):
         await cq.answer("Admin only", show_alert=True)
         return
     await cq.answer()
+    if data.startswith("adm:browse:"):
+        await send_browse(cq.message, data.split(":")[2], edit=True)
+        return
+    if data.startswith("adm:poster:"):
+        aid = int(data.split(":")[2])
+        try:
+            m = await fetch_anilist(str(aid))
+        except Exception:  # noqa: BLE001
+            await edit_or_reply(cq.message, "❌ AniList fetch failed.")
+            return
+        title = (m.get("title") or {}).get("english") or \
+                (m.get("title") or {}).get("romaji") or "Untitled"
+        _, mine = await site_api("GET", "/api/admin/titles")
+        row = next((t for t in mine.get("results", [])
+                    if int(t.get("anilist_id") or 0) == aid), None)
+        import json as _json
+        eps = len(_json.loads(row.get("episodes") or "[]")) if row else 0
+        dub = "🇮🇳 Hindi Dub ON" if row and row.get("hindi_dub") else "Hindi Dub OFF"
+        await edit_or_reply(cq.message,
+            f"🖼 **{title}**\n{eps} episode(s) added · {dub}\n"
+            f"▶️ {WEBSITE_URL}/#/anime/{aid}",
+            [[InlineKeyboardButton("➕ Add Episode",
+                                   callback_data=f"adm:posterep:{aid}")],
+             [InlineKeyboardButton("🇮🇳 Toggle Hindi Dub",
+                                   callback_data=f"adm:posterdub:{aid}"),
+              InlineKeyboardButton("🗓 Schedule",
+                                   callback_data=f"adm:postersched:{aid}")],
+             [InlineKeyboardButton("📌 Pin Trending",
+                                   callback_data=f"adm:posterpin:trending:{aid}"),
+              InlineKeyboardButton("🚫 Hide",
+                                   callback_data=f"adm:posterhide:{aid}")],
+             [InlineKeyboardButton("⬅️ Back to Posters",
+                                   callback_data="adm:browse:trending")],
+             CANCEL_BTN])
+        return
+    if data.startswith("adm:posterep:"):
+        aid = int(data.split(":")[2])
+        row = await ensure_title(aid)
+        if not row:
+            await edit_or_reply(cq.message,
+                "❌ Could not create title. Check ADMIN_PASSWORD match.")
+            return
+        _pending[uid] = {"step": "await_video", "title_id": row["id"]}
+        await edit_or_reply(cq.message,
+            f"➕ **Add Episode — {row['title']}**\n"
+            "Now send/forward the video file. It adds automatically.",
+            [CANCEL_BTN])
+        return
+    if data.startswith("adm:posterdub:"):
+        aid = int(data.split(":")[2])
+        row = await ensure_title(aid)
+        if row:
+            new_val = not bool(row.get("hindi_dub"))
+            await update_title_fields(cq.message, row["id"], hindi_dub=new_val)
+            await edit_or_reply(cq.message,
+                f"{'🇮🇳' if new_val else '⚪'} **{row['title']}** Hindi Dub "
+                f"{'ON — in Schedule' if new_val else 'OFF'}",
+                [[InlineKeyboardButton("⬅️ Back",
+                                       callback_data=f"adm:poster:{aid}")],
+                 CANCEL_BTN])
+        return
+    if data.startswith("adm:postersched:"):
+        aid = int(data.split(":")[2])
+        row = await ensure_title(aid)
+        if row:
+            days = ["Monday","Tuesday","Wednesday","Thursday","Friday",
+                    "Saturday","Sunday"]
+            await edit_or_reply(cq.message, "🗓 Pick upload day:",
+                [[InlineKeyboardButton(d, callback_data=f"adm:day:{row['id']}:{d}")]
+                 for d in days] + [CANCEL_BTN])
+        return
+    if data.startswith("adm:posterpin:"):
+        _, _, section, aid = data.split(":", 3)
+        m = await fetch_anilist(aid)
+        title = (m.get("title") or {}).get("english") or \
+                (m.get("title") or {}).get("romaji") or "Untitled"
+        cfg = await get_settings()
+        pins = [x for x in cfg.get(section, []) if x["id"] != int(aid)]
+        pins.insert(0, {"id": int(aid), "title": title, "image": m.get("image", "")})
+        cfg[section] = pins
+        await site_api("PUT", "/api/admin/settings", cfg)
+        await edit_or_reply(cq.message,
+            f"📌 **{title}** pinned first in {SECTIONS[section]}",
+            [[InlineKeyboardButton("⬅️ Back", callback_data=f"adm:poster:{aid}")],
+             CANCEL_BTN])
+        return
+    if data.startswith("adm:posterhide:"):
+        aid = int(data.split(":")[2])
+        cfg = await get_settings()
+        hidden = cfg.get("hidden", [])
+        if aid not in hidden:
+            hidden.append(aid)
+        cfg["hidden"] = hidden
+        await site_api("PUT", "/api/admin/settings", cfg)
+        await edit_or_reply(cq.message, "🚫 Hidden from homepage.",
+            [[InlineKeyboardButton("⬅️ Back to Posters",
+                                   callback_data="adm:browse:trending")],
+             CANCEL_BTN])
+        return
     if data == "adm:cancel":
         _pending.pop(uid, None)
         await edit_or_reply(cq.message, "❌ Cancelled. /admin for panel.")
@@ -747,7 +922,7 @@ async def admin_callback(_, cq):
         return
 
 @bot.on_message(filters.private & filters.text & ~filters.command(
-    ["start", "help", "website", "ping", "id", "admin", "titles", "search", "manage", "sections", "hide", "cancel"]))
+    ["start", "help", "website", "ping", "id", "admin", "titles", "search", "manage", "sections", "hide", "cancel", "browse"]))
 async def admin_text(_, message: Message):
     pending = _pending.get(message.from_user.id, {})
     if pending.get("step") == "edit_title" and is_admin(message):
