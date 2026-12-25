@@ -724,6 +724,8 @@ async def admin_callback(_, cq):
             f"▶️ {WEBSITE_URL}/anime/{aid}",
             [[InlineKeyboardButton("➕ Add Episode",
                                    callback_data=f"adm:posterep:{aid}")],
+             [InlineKeyboardButton("🎚 Add Quality (360/480/720/1080)",
+                                   callback_data=f"adm:posterquality:{aid}")],
              [InlineKeyboardButton("🇮🇳 Toggle Hindi Dub",
                                    callback_data=f"adm:posterdub:{aid}"),
               InlineKeyboardButton("🗓 Schedule",
@@ -799,6 +801,46 @@ async def admin_callback(_, cq):
             [[InlineKeyboardButton("⬅️ Back to Posters",
                                    callback_data="adm:browse:trending")],
              CANCEL_BTN])
+        return
+
+    if data.startswith("adm:posterquality:"):
+        aid = int(data.split(":")[2])
+        row = await ensure_title(aid)
+        if not row:
+            await edit_or_reply(cq.message, "❌ Title not found.")
+            return
+        import json as _json
+        try:
+            eps = _json.loads(row.get("episodes") or "[]")
+        except Exception:  # noqa: BLE001
+            eps = []
+        if not eps:
+            await edit_or_reply(cq.message,
+                "No episodes yet. Add Episode first, then add quality.",
+                [[InlineKeyboardButton("➕ Add Episode",
+                                       callback_data=f"adm:posterep:{aid}")],
+                 CANCEL_BTN])
+            return
+        await edit_or_reply(cq.message,
+            f"🎚 **Add Quality — {row['title']}**\nPick episode:",
+            [[InlineKeyboardButton(f"Ep {e.get('n')}",
+                                   callback_data=f"adm:qep:{row['id']}:{e.get('n')}")]
+             for e in eps] + [CANCEL_BTN])
+        return
+    if data.startswith("adm:qep:"):
+        _, _, tid, ep_n = data.split(":", 3)
+        await edit_or_reply(cq.message, "🎚 Pick quality:",
+            [[InlineKeyboardButton(f"{q}p",
+                                   callback_data=f"adm:q:{tid}:{ep_n}:{q}")]
+             for q in (360, 480, 720, 1080)] + [CANCEL_BTN])
+        return
+    if data.startswith("adm:q:"):
+        _, _, tid, ep_n, quality = data.split(":", 4)
+        _pending[uid] = {"step": "await_video_quality", "title_id": int(tid),
+                         "ep_n": int(ep_n), "quality": quality}
+        await edit_or_reply(cq.message,
+            f"🎚 Send the **{quality}p** video file for Episode {ep_n}. "
+            "It will attach as quality option.", [CANCEL_BTN])
         return
     if data == "adm:cancel":
         _pending.pop(uid, None)
@@ -1026,6 +1068,34 @@ async def media_handler(client: Client, message: Message):
 
     watch_url, stream_url = links_for(chat_id, message_id)
     pending = _pending.get(message.from_user.id, {}) if message.from_user else {}
+    if pending.get("step") == "await_video_quality" and pending.get("title_id"):
+        import json as _json
+        _, data = await site_api("GET", "/api/admin/titles")
+        row = next((t for t in data.get("results", [])
+                    if t["id"] == pending["title_id"]), None)
+        _pending.pop(message.from_user.id, None)
+        if row:
+            try:
+                eps = _json.loads(row.get("episodes") or "[]")
+            except Exception:  # noqa: BLE001
+                eps = []
+            for e in eps:
+                if e.get("n") == pending["ep_n"]:
+                    e.setdefault("qualities", {})[pending["quality"]] = stream_url
+            payload = {"title": row["title"], "image": row.get("image", ""),
+                       "description": row.get("description", ""),
+                       "anilist_id": row.get("anilist_id", 0), "episodes": eps,
+                       "hindi_dub": bool(row.get("hindi_dub")),
+                       "schedule_day": row.get("schedule_day", ""),
+                       "schedule_time": row.get("schedule_time", "")}
+            status, _ = await site_api(
+                "PUT", f"/api/admin/titles/{row['id']}", payload)
+            await status.delete()
+            await message.reply_text(
+                f"🎚 **{pending['quality']}p** added to "
+                f"**{row['title']}** Episode {pending['ep_n']}"
+                if status == 200 else "❌ Failed to save quality.")
+            return
     if pending.get("step") == "await_video" and pending.get("title_id"):
         _, data = await site_api("GET", "/api/admin/titles")
         row = next((t for t in data.get("results", [])
