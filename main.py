@@ -374,11 +374,18 @@ async def admin_cmd(_, message: Message):
         "2️⃣ Tap **➕ Add to Website**\n"
         "3️⃣ Pick an existing title, or search AniList for a new one\n"
         "4️⃣ Episode is added and plays on the site\n\n"
-        "Commands: /titles  /search <name>",
+        "All access is here in bot:\n"
+        "• Send video → Add to Website (episode)\n"
+        "• /browse posters → episode, quality, Hindi Dub, schedule, pin, hide\n"
+        "• /titles → edit, delete, duplicates\n"
+        "• /manage → Hindi Dub + schedule\n"
+        "• /sections → pin/hide home sections\n"
+        "• /search <name> → add new anime",
         reply_markup=InlineKeyboardMarkup([
-            [InlineKeyboardButton("📺 My Titles", callback_data="adm:titles")],
-            [InlineKeyboardButton("🌐 Open Website Admin",
-                                  url=WEBSITE_URL + "/admin")],
+            [InlineKeyboardButton("🖼 Browse Posters", callback_data="adm:browse:trending"),
+             InlineKeyboardButton("📺 My Titles", callback_data="adm:titles")],
+            [InlineKeyboardButton("🇮🇳 Manage Hindi Dub", callback_data="adm:manage"),
+             InlineKeyboardButton("📌 Home Sections", callback_data="adm:sections")],
             CANCEL_BTN,
         ]))
 
@@ -841,6 +848,27 @@ async def admin_callback(_, cq):
         await edit_or_reply(cq.message,
             f"🎚 Send the **{quality}p** video file for Episode {ep_n}. "
             "It will attach as quality option.", [CANCEL_BTN])
+        return
+    if data == "adm:titles":
+        await send_titles(cq.message, edit=True); return
+    if data == "adm:manage":
+        await send_manage(cq.message, edit=True); return
+    if data == "adm:sections":
+        cfg = await get_settings()
+        lines = []
+        for key, label in SECTIONS.items():
+            pins = cfg.get(key, [])
+            lines.append(f"{label}: " + (", ".join(x["title"] for x in pins) or "auto"))
+        lines.append(f"🚫 Hidden: {len(cfg.get('hidden', []))} title(s)")
+        await edit_or_reply(cq.message,
+            "🏠 **Homepage Sections**\n" + "\n".join(lines),
+            [[InlineKeyboardButton(f"📌 Pin to {label}",
+                                   callback_data=f"sec:pin:{key}")]
+             for key, label in SECTIONS.items()] +
+            [[InlineKeyboardButton("🚫 Hide a Title", callback_data="sec:pin:hidden")],
+             [InlineKeyboardButton("🧹 Clear All Pins", callback_data="sec:clear")],
+             [InlineKeyboardButton("🚫 Unhide All", callback_data="sec:unhide")],
+             CANCEL_BTN])
         return
     if data == "adm:cancel":
         _pending.pop(uid, None)
