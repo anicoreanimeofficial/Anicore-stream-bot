@@ -246,6 +246,7 @@ BOT_COMMANDS = [
     BotCommand("search", "Search AniList: /search one piece"),
     BotCommand("manage", "Hindi Dub + Schedule manage"),
     BotCommand("sections", "Manage Trending/Popular/Top sections"),
+    BotCommand("upcoming", "Manage Upcoming Animes section"),
     BotCommand("hide", "Hide a title from homepage"),
     BotCommand("cancel", "Cancel current action"),
     BotCommand("browse", "Manage existing homepage posters"),
@@ -380,12 +381,14 @@ async def admin_cmd(_, message: Message):
         "• /titles → edit, delete, duplicates\n"
         "• /manage → Hindi Dub + schedule\n"
         "• /sections → pin/hide home sections\n"
+        "• /upcoming → manage Upcoming Animes\n"
         "• /search <name> → add new anime",
         reply_markup=InlineKeyboardMarkup([
             [InlineKeyboardButton("🖼 Browse Posters", callback_data="adm:browse:trending"),
              InlineKeyboardButton("📺 My Titles", callback_data="adm:titles")],
             [InlineKeyboardButton("🇮🇳 Manage Hindi Dub", callback_data="adm:manage"),
              InlineKeyboardButton("📌 Home Sections", callback_data="adm:sections")],
+            [InlineKeyboardButton("🔜 Upcoming Animes", callback_data="adm:upcoming")],
             CANCEL_BTN,
         ]))
 
@@ -574,7 +577,7 @@ async def update_title_fields(message: Message, title_id: int, **changes):
     return row if status == 200 else None
 
 
-SECTIONS = {"trending": "🔥 Trending", "popular": "⭐ Popular", "top": "🏆 Top Rated"}
+SECTIONS = {"trending": "🔥 Trending", "popular": "⭐ Popular", "top": "🏆 Top Rated", "upcoming": "🔜 Upcoming Animes"}
 
 async def get_settings():
     import aiohttp as _aio
@@ -605,6 +608,19 @@ async def sections_cmd(_, message: Message):
              [InlineKeyboardButton("🧹 Clear All Pins", callback_data="sec:clear")],
              [InlineKeyboardButton("🚫 Unhide All", callback_data="sec:unhide")],
              CANCEL_BTN]))
+
+@bot.on_message(filters.command("upcoming") & filters.private)
+async def upcoming_cmd(_, message: Message):
+    if not await admin_guard(message):
+        return
+    cfg = await get_settings()
+    pins = cfg.get("upcoming", [])
+    text = "🔜 **Upcoming Animes**\n"
+    text += ("Added by you: " + ", ".join(x["title"] for x in pins)) if pins else "Default Jan 2027 list is showing. Add yours to show first."
+    await message.reply_text(text, reply_markup=InlineKeyboardMarkup([
+        [InlineKeyboardButton("➕ Add Upcoming Anime", callback_data="sec:pin:upcoming")],
+        [InlineKeyboardButton("🧹 Clear My Upcoming", callback_data="sec:clearupcoming")],
+        CANCEL_BTN]))
 
 @bot.on_message(filters.command("hide") & filters.private)
 async def hide_cmd(_, message: Message):
@@ -908,6 +924,17 @@ async def admin_callback(_, cq):
             if section == "hidden" else
             f"📌 Send anime name to pin to {SECTIONS[section]}:")
         return
+    if data == "sec:clearupcoming":
+        cfg = await get_settings(); cfg["upcoming"] = []
+        await site_api("PUT", "/api/admin/settings", cfg)
+        await edit_or_reply(cq.message, "✅ Upcoming cleared. Default list showing.")
+        return
+    if data == "adm:upcoming":
+        cfg = await get_settings(); pins = cfg.get("upcoming", [])
+        await edit_or_reply(cq.message, "🔜 **Upcoming Animes**\n" + (", ".join(x["title"] for x in pins) or "Default Jan 2027 list showing."),
+            [[InlineKeyboardButton("➕ Add Upcoming Anime", callback_data="sec:pin:upcoming")],
+             [InlineKeyboardButton("🧹 Clear My Upcoming", callback_data="sec:clearupcoming")], CANCEL_BTN])
+        return
     if data in ("sec:clear", "sec:unhide"):
         cfg = await get_settings()
         if data == "sec:clear":
@@ -1025,7 +1052,7 @@ async def admin_callback(_, cq):
         return
 
 @bot.on_message(filters.private & filters.text & ~filters.command(
-    ["start", "help", "website", "ping", "id", "admin", "titles", "search", "manage", "sections", "hide", "cancel", "browse", "session"]))
+    ["start", "help", "website", "ping", "id", "admin", "titles", "search", "manage", "sections", "upcoming", "hide", "cancel", "browse", "session"]))
 async def admin_text(_, message: Message):
     pending = _pending.get(message.from_user.id, {})
     if pending.get("step") == "edit_title" and is_admin(message):
