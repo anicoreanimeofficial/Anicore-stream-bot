@@ -245,6 +245,13 @@ BOT_COMMANDS = [
     BotCommand("titles", "List website titles"),
     BotCommand("search", "Search AniList: /search one piece"),
     BotCommand("manage", "Hindi Dub + Schedule manage"),
+    BotCommand("schedule", "Manage schedule day/time"),
+    BotCommand("hindi", "Manage Hindi Dub on/off"),
+    BotCommand("hindidub", "Manage Hindi Dub on/off"),
+    BotCommand("trending", "Browse Trending posters"),
+    BotCommand("popular", "Browse Popular posters"),
+    BotCommand("toprated", "Browse Top Rated posters"),
+    BotCommand("episode", "How to add episode / quality"),
     BotCommand("sections", "Manage Trending/Popular/Top sections"),
     BotCommand("upcoming", "Manage Upcoming Animes section"),
     BotCommand("hide", "Hide a title from homepage"),
@@ -274,7 +281,7 @@ async def start_cmd(_, message: Message):
         "🧩 an **embed code** to put the video on your website\n\n"
         "Playback is website-only: videos play inside your Anicore "
         "website, not from a shared direct link.\n\n"
-        "Commands: /start  /help  /website  /ping  /id",
+        'Commands (tap to copy):\n`/admin` panel\n`/schedule` schedule manage\n`/hindi` Hindi Dub manage\n`/trending` Trending posters\n`/popular` Popular posters\n`/toprated` Top Rated posters\n`/upcoming` Upcoming edit/delete\n`/titles` my titles\n`/browse` browse posters\n`/sections` home sections pin/hide\n`/search PSYREN` add new anime\n`/episode` add episode help\n`/hide` hide title\n`/cancel` cancel',
     )
 
 
@@ -383,7 +390,7 @@ ADMIN_PANEL_TEXT = (
         "• /manage → Hindi Dub + schedule\n"
         "• /sections → pin/hide home sections\n"
         "• /upcoming → manage Upcoming Animes\n"
-        "• /search <name> → add new anime")
+        "• /search <name> → add new anime\n\n"'Commands (tap to copy):\n`/admin` panel\n`/schedule` schedule manage\n`/hindi` Hindi Dub manage\n`/trending` Trending posters\n`/popular` Popular posters\n`/toprated` Top Rated posters\n`/upcoming` Upcoming edit/delete\n`/titles` my titles\n`/browse` browse posters\n`/sections` home sections pin/hide\n`/search PSYREN` add new anime\n`/episode` add episode help\n`/hide` hide title\n`/cancel` cancel')
 ADMIN_PANEL_BUTTONS = [
             [InlineKeyboardButton("🖼 Browse Posters", callback_data="adm:browse:trending"),
              InlineKeyboardButton("📺 My Titles", callback_data="adm:titles")],
@@ -534,12 +541,6 @@ async def add_episode(message: Message, title_row: dict, stream_url: str):
         await message.reply_text("❌ Failed to save episode on website.")
 
 
-@bot.on_message(filters.command("manage") & filters.private)
-async def manage_cmd(_, message: Message):
-    if not await admin_guard(message):
-        return
-    await send_manage(message)
-
 async def send_manage(message: Message, edit: bool = False):
     status, data = await site_api("GET", "/api/admin/titles")
     if status != 200:
@@ -674,6 +675,46 @@ async def upcoming_cmd(_, message: Message):
     if not await admin_guard(message):
         return
     await send_upcoming(message)
+
+
+@bot.on_message(filters.command(["schedule", "hindi", "hindidub", "manage"]) & filters.private)
+async def schedule_hindi_cmd(_, message: Message):
+    if not await admin_guard(message):
+        return
+    await send_manage(message)
+
+@bot.on_message(filters.command("trending") & filters.private)
+async def trending_cmd(_, message: Message):
+    if not await admin_guard(message):
+        return
+    await send_browse(message, "trending")
+
+@bot.on_message(filters.command("popular") & filters.private)
+async def popular_cmd(_, message: Message):
+    if not await admin_guard(message):
+        return
+    await send_browse(message, "popular")
+
+@bot.on_message(filters.command(["toprated", "top"]) & filters.private)
+async def toprated_cmd(_, message: Message):
+    if not await admin_guard(message):
+        return
+    await send_browse(message, "top")
+
+@bot.on_message(filters.command(["episode", "quality", "addepisode"]) & filters.private)
+async def episode_cmd(_, message: Message):
+    if not await admin_guard(message):
+        return
+    await message.reply_text(
+        "▶️ **Add Episode**\n"
+        "1. Send video file here\n"
+        "2. Tap **➕ Add to Website**\n"
+        "3. Pick anime / search name\n"
+        "4. Episode number + quality\n\n"
+        "Extra quality: `/browse` → poster → Add Quality",
+        reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton("🖼 Browse Posters", callback_data="adm:browse:trending")],
+            BACK_BTN]))
 
 @bot.on_message(filters.command("hide") & filters.private)
 async def hide_cmd(_, message: Message):
@@ -1193,7 +1234,7 @@ async def admin_callback(_, cq):
         return
 
 @bot.on_message(filters.private & filters.text & ~filters.command(
-    ["start", "help", "website", "ping", "id", "admin", "titles", "search", "manage", "sections", "upcoming", "hide", "cancel", "browse", "session"]))
+    ["start", "help", "website", "ping", "id", "admin", "titles", "search", "manage", "schedule", "hindi", "hindidub", "trending", "popular", "toprated", "top", "episode", "quality", "addepisode", "sections", "upcoming", "hide", "cancel", "browse", "session"]))
 async def admin_text(_, message: Message):
     pending = _pending.get(message.from_user.id, {})
     if pending.get("step") == "edit_title" and is_admin(message):
