@@ -308,6 +308,11 @@ async def id_cmd(_, message: Message):
 
 # ------------------------------------------------------------- admin panel
 CANCEL_BTN = [InlineKeyboardButton("❌ Cancel", callback_data="adm:cancel")]
+def nav_row(back="adm:panel", label="⬅️ Back"):
+    return [InlineKeyboardButton(label, callback_data=back),
+            InlineKeyboardButton("❌ Cancel", callback_data="adm:cancel")]
+BACK_BTN = nav_row()
+DEFAULT_UPCOMING = [{'id': 166910, 'title': 'The Fable', 'image': 'https://s4.anilist.co/file/anilistcdn/media/anime/cover/large/bx166910-wI4LacRXICtI.png', 'score': 78}, {'id': 151801, 'title': 'MASHLE: MAGIC AND MUSCLES', 'image': 'https://s4.anilist.co/file/anilistcdn/media/anime/cover/large/bx151801-XxVf22Le6C8o.png', 'score': 76}, {'id': 151970, 'title': 'Shangri-La Frontier Season 3', 'image': 'https://s4.anilist.co/file/anilistcdn/media/anime/cover/large/bx151970-xtIx3VqEk02X.jpg', 'score': 80}, {'id': 199547, 'title': 'MARRIAGETOXIN Season 2', 'image': 'https://s4.anilist.co/file/anilistcdn/media/anime/cover/large/bx199547-LAaG3cmKCGhr.jpg', 'score': 76}, {'id': 197620, 'title': 'Sekiro: No Defeat', 'image': 'https://s4.anilist.co/file/anilistcdn/media/anime/cover/large/bx197620-COEsbB1otIdR.png', 'score': 0}, {'id': 21087, 'title': 'One-Punch Man Season 3 Part 2', 'image': 'https://s4.anilist.co/file/anilistcdn/media/anime/cover/large/bx21087-B5DHjqZ3kW4b.jpg', 'score': 82}, {'id': 186822, 'title': "The Guy She Was Interested In Wasn't a Guy At All", 'image': 'https://s4.anilist.co/file/anilistcdn/media/anime/cover/large/bx186822-B2zr3LYps5Zh.png', 'score': 0}, {'id': 216624, 'title': 'SSS-Class Revival Hunter', 'image': 'https://s4.anilist.co/file/anilistcdn/media/anime/cover/large/bx216624-ZgSowlLTtu3G.png', 'score': 0}, {'id': 209661, 'title': 'Magical Buffs: The Support Caster', 'image': 'https://s4.anilist.co/file/anilistcdn/media/anime/cover/large/bx209661-zEjpDrMrMWw7.png', 'score': 0}, {'id': 153845, 'title': 'I Got a Cheat Skill in Another World Season 2', 'image': 'https://s4.anilist.co/file/anilistcdn/media/anime/cover/large/bx153845-C47aoKy7wf19.jpg', 'score': 63}, {'id': 137667, 'title': 'Lord of Mysteries Season 2', 'image': 'https://s4.anilist.co/file/anilistcdn/media/anime/cover/large/bx137667-xQxzQRAerw53.jpg', 'score': 85}, {'id': 213131, 'title': 'Fall in Love, You False Angels', 'image': 'https://s4.anilist.co/file/anilistcdn/media/anime/cover/large/bx213131-8Kksqofy66fL.jpg', 'score': 0}, {'id': 197619, 'title': 'Bride of the Barrier Master', 'image': 'https://s4.anilist.co/file/anilistcdn/media/anime/cover/large/bx197619-MS9mvIPyFC0j.png', 'score': 0}, {'id': 171630, 'title': 'THE ONE PIECE', 'image': 'https://s4.anilist.co/file/anilistcdn/media/anime/cover/large/bx171630-JDUHqR6V2prg.jpg', 'score': 0}, {'id': 207251, 'title': 'Welcome to Demon School! Iruma-kun: IruMafia Edition', 'image': 'https://s4.anilist.co/file/anilistcdn/media/anime/cover/large/bx207251-1opGPW7xVHQ8.jpg', 'score': 0}, {'id': 204363, 'title': 'SAKAMOTO DAYS Season 2', 'image': 'https://s4.anilist.co/file/anilistcdn/media/anime/cover/large/bx204363-MtBgHE8uhEpJ.jpg', 'score': 0}]
 
 async def edit_or_reply(message, text, buttons=None):
     markup = InlineKeyboardMarkup(buttons) if buttons else None
@@ -364,11 +369,7 @@ async def session_cmd(_, message: Message):
         "`SESSION_STRING` = below string, save + redeploy once.\n\n"
         f"`{exported}`\n\n⚠️ Keep secret, like a password.")
 
-@bot.on_message(filters.command("admin") & filters.private)
-async def admin_cmd(_, message: Message):
-    if not await admin_guard(message):
-        return
-    await message.reply_text(
+ADMIN_PANEL_TEXT = (
         "🛠 **Anicore Admin**\n\n"
         "Easiest flow:\n"
         "1️⃣ Send/forward a video file here\n"
@@ -382,20 +383,28 @@ async def admin_cmd(_, message: Message):
         "• /manage → Hindi Dub + schedule\n"
         "• /sections → pin/hide home sections\n"
         "• /upcoming → manage Upcoming Animes\n"
-        "• /search <name> → add new anime",
-        reply_markup=InlineKeyboardMarkup([
+        "• /search <name> → add new anime")
+ADMIN_PANEL_BUTTONS = [
             [InlineKeyboardButton("🖼 Browse Posters", callback_data="adm:browse:trending"),
              InlineKeyboardButton("📺 My Titles", callback_data="adm:titles")],
             [InlineKeyboardButton("🇮🇳 Manage Hindi Dub", callback_data="adm:manage"),
              InlineKeyboardButton("📌 Home Sections", callback_data="adm:sections")],
             [InlineKeyboardButton("🔜 Upcoming Animes", callback_data="adm:upcoming")],
             CANCEL_BTN,
-        ]))
+        ]
+
+@bot.on_message(filters.command("admin") & filters.private)
+async def admin_cmd(_, message: Message):
+    if not await admin_guard(message):
+        return
+    await message.reply_text(ADMIN_PANEL_TEXT,
+        reply_markup=InlineKeyboardMarkup(ADMIN_PANEL_BUTTONS))
 
 @bot.on_message(filters.command("cancel") & filters.private)
 async def cancel_cmd(_, message: Message):
     _pending.pop(message.from_user.id, None)
-    await message.reply_text("❌ Cancelled. /admin for panel.")
+    await message.reply_text("❌ Cancelled.\n\n" + ADMIN_PANEL_TEXT,
+        reply_markup=InlineKeyboardMarkup(ADMIN_PANEL_BUTTONS))
 
 @bot.on_message(filters.command("titles") & filters.private)
 async def titles_cmd(_, message: Message):
@@ -418,9 +427,10 @@ async def send_titles(message: Message, edit: bool = False):
         text = ("No titles yet. Send a video, then tap **➕ Add to Website**, "
                 "or /search <name>.")
         if edit:
-            await edit_or_reply(message, text, [CANCEL_BTN])
+            await edit_or_reply(message, text, [BACK_BTN])
         else:
-            await message.reply_text(text)
+            await message.reply_text(text,
+                reply_markup=InlineKeyboardMarkup([BACK_BTN]))
         return
     import json as _json
     lines, buttons = [], []
@@ -441,7 +451,7 @@ async def send_titles(message: Message, edit: bool = False):
                                          callback_data="adm:browse:trending"),
                     InlineKeyboardButton("🧹 Remove Duplicates",
                                          callback_data="adm:dedupe")])
-    buttons.append(CANCEL_BTN)
+    buttons.append(BACK_BTN)
     text = ("📺 **Your Added Titles** (existing hero/trending posters: "
             "tap Browse below)\n" + "\n".join(lines))
     if edit:
@@ -456,7 +466,8 @@ async def search_cmd(_, message: Message):
     query = " ".join(message.command[1:]).strip()
     if not query:
         _pending[message.from_user.id] = {"step": "search"}
-        await message.reply_text("🔎 Send the anime name to search AniList:")
+        await message.reply_text("🔎 Send the anime name to search AniList:",
+            reply_markup=InlineKeyboardMarkup([BACK_BTN]))
         return
     await do_search(message, query)
 
@@ -474,7 +485,8 @@ async def do_search(message: Message, query: str):
         return
     results = data.get("results", [])
     if not results:
-        await message.reply_text("No AniList results. Try another name.")
+        await message.reply_text("No AniList results. Try another name.",
+            reply_markup=InlineKeyboardMarkup([BACK_BTN]))
         return
     _pending.setdefault(message.from_user.id, {})["search"] = results
     buttons = []
@@ -485,7 +497,9 @@ async def do_search(message: Message, query: str):
         buttons.append([InlineKeyboardButton(
             f"{name[:36]} ({m.get('releaseDate') or ''})",
             callback_data=f"{prefix}:{m.get('id')}")])
-    buttons.append(CANCEL_BTN)
+    _sec = _pending.get(message.from_user.id, {}).get("section")
+    buttons.append(nav_row("adm:upcoming" if _sec in ("upcoming", "upcoming_list")
+                           else "adm:sections" if _sec else "adm:panel"))
     await message.reply_text("🔎 **AniList results** — tap to add:",
                              reply_markup=InlineKeyboardMarkup(buttons))
 
@@ -533,7 +547,8 @@ async def send_manage(message: Message, edit: bool = False):
         return
     results = data.get("results", [])
     if not results:
-        await message.reply_text("No titles yet. /search <name> to add one.")
+        await message.reply_text("No titles yet. /search <name> to add one.",
+            reply_markup=InlineKeyboardMarkup([BACK_BTN]))
         return
     lines, buttons = [], []
     for t in results[:12]:
@@ -548,7 +563,7 @@ async def send_manage(message: Message, edit: bool = False):
             InlineKeyboardButton("✏️", callback_data=f"adm:edit:{t['id']}"),
             InlineKeyboardButton("🗑", callback_data=f"adm:del:{t['id']}"),
         ])
-    buttons.append(CANCEL_BTN)
+    buttons.append(BACK_BTN)
     text = "🛠 **Manage Titles**\n" + "\n".join(lines)
     if edit:
         await edit_or_reply(message, text, buttons)
@@ -586,6 +601,51 @@ async def get_settings():
                 timeout=_aio.ClientTimeout(total=30)) as r:
             return await r.json(content_type=None)
 
+def upcoming_list_from(cfg):
+    """Website Upcoming list: settings upcoming_list, else seed static list
+    (with any legacy pinned upcoming first, as the site showed them)."""
+    if isinstance(cfg.get("upcoming_list"), list):
+        return [dict(x) for x in cfg["upcoming_list"] if x.get("id")]
+    items, seen = [], set()
+    for x in (cfg.get("upcoming") or []) + DEFAULT_UPCOMING:
+        if x.get("id") and int(x["id"]) not in seen:
+            seen.add(int(x["id"])); items.append(dict(x))
+    return items
+
+async def save_upcoming(cfg, items):
+    cfg = dict(cfg or {})
+    cfg["upcoming_list"] = items
+    cfg["upcoming"] = []  # legacy pins now live inside upcoming_list
+    status, _ = await site_api("PUT", "/api/admin/settings", cfg)
+    return status == 200
+
+async def send_upcoming(message, edit=False):
+    cfg = await get_settings()
+    items = upcoming_list_from(cfg)
+    note = ""
+    if not isinstance(cfg.get("upcoming_list"), list):
+        if not await save_upcoming(cfg, items):
+            note = "\n⚠️ Could not save list to website. Check ADMIN_PASSWORD match."
+    lines = [f"{i+1}. **{x.get('title','Untitled')}**" +
+             (f" — {x['date']}" if x.get("date") else "")
+             for i, x in enumerate(items)]
+    buttons = [[InlineKeyboardButton(f"✏️ {str(x.get('title',''))[:26]}",
+                                     callback_data=f"adm:upedit:{x['id']}"),
+                InlineKeyboardButton("🗑", callback_data=f"adm:updel:{x['id']}")]
+               for x in items]
+    buttons.append([InlineKeyboardButton("➕ Add Upcoming Anime",
+                                         callback_data="adm:upadd")])
+    buttons.append([InlineKeyboardButton("↩️ Reset Default List",
+                                         callback_data="adm:upreset")])
+    buttons.append(BACK_BTN)
+    text = ("🔜 **Upcoming Animes** (website list — tap ✏️ to edit "
+            "title/date, 🗑 to delete)\n" +
+            ("\n".join(lines) or "No upcoming anime. Add one below.") + note)
+    if edit:
+        await edit_or_reply(message, text, buttons)
+    else:
+        await message.reply_text(text, reply_markup=InlineKeyboardMarkup(buttons))
+
 @bot.on_message(filters.command("sections") & filters.private)
 async def sections_cmd(_, message: Message):
     if not await admin_guard(message):
@@ -607,20 +667,13 @@ async def sections_cmd(_, message: Message):
             [[InlineKeyboardButton("🚫 Hide a Title", callback_data="sec:pin:hidden")],
              [InlineKeyboardButton("🧹 Clear All Pins", callback_data="sec:clear")],
              [InlineKeyboardButton("🚫 Unhide All", callback_data="sec:unhide")],
-             CANCEL_BTN]))
+             BACK_BTN]))
 
 @bot.on_message(filters.command("upcoming") & filters.private)
 async def upcoming_cmd(_, message: Message):
     if not await admin_guard(message):
         return
-    cfg = await get_settings()
-    pins = cfg.get("upcoming", [])
-    text = "🔜 **Upcoming Animes**\n"
-    text += ("Added by you: " + ", ".join(x["title"] for x in pins)) if pins else "Default Jan 2027 list is showing. Add yours to show first."
-    await message.reply_text(text, reply_markup=InlineKeyboardMarkup([
-        [InlineKeyboardButton("➕ Add Upcoming Anime", callback_data="sec:pin:upcoming")],
-        [InlineKeyboardButton("🧹 Clear My Upcoming", callback_data="sec:clearupcoming")],
-        CANCEL_BTN]))
+    await send_upcoming(message)
 
 @bot.on_message(filters.command("hide") & filters.private)
 async def hide_cmd(_, message: Message):
@@ -631,7 +684,8 @@ async def hide_cmd(_, message: Message):
     if query:
         await do_search(message, query)
     else:
-        await message.reply_text("🚫 Send anime name to hide from homepage:")
+        await message.reply_text("🚫 Send anime name to hide from homepage:",
+            reply_markup=InlineKeyboardMarkup([nav_row("adm:sections")]))
 
 
 async def ensure_title(anilist_id: int):
@@ -700,7 +754,7 @@ async def send_browse(message: Message, section: str, edit: bool = False):
         dub = " 🇮🇳" if row and row.get("hindi_dub") else ""
         buttons.append([InlineKeyboardButton(
             f"{name[:34]}{mark}{dub}", callback_data=f"adm:poster:{m['id']}")])
-    buttons.append(CANCEL_BTN)
+    buttons.append(BACK_BTN)
     text = (f"🖼 **Existing Posters — {SECTIONS[section]}**\n"
             "Tap a poster to manage it / add episodes:")
     if edit:
@@ -732,7 +786,7 @@ async def admin_callback(_, cq):
         try:
             m = await fetch_anilist(str(aid))
         except Exception:  # noqa: BLE001
-            await edit_or_reply(cq.message, "❌ AniList fetch failed.")
+            await edit_or_reply(cq.message, "❌ AniList fetch failed.", [nav_row("adm:browse:trending", "⬅️ Back to Posters")])
             return
         title = (m.get("title") or {}).get("english") or \
                 (m.get("title") or {}).get("romaji") or "Untitled"
@@ -757,22 +811,21 @@ async def admin_callback(_, cq):
                                    callback_data=f"adm:posterpin:trending:{aid}"),
               InlineKeyboardButton("🚫 Hide",
                                    callback_data=f"adm:posterhide:{aid}")],
-             [InlineKeyboardButton("⬅️ Back to Posters",
-                                   callback_data="adm:browse:trending")],
-             CANCEL_BTN])
+             nav_row("adm:browse:trending", "⬅️ Back to Posters")])
         return
     if data.startswith("adm:posterep:"):
         aid = int(data.split(":")[2])
         row = await ensure_title(aid)
         if not row:
             await edit_or_reply(cq.message,
-                "❌ Could not create title. Check ADMIN_PASSWORD match.")
+                "❌ Could not create title. Check ADMIN_PASSWORD match.",
+                [nav_row(f"adm:poster:{aid}")])
             return
         _pending[uid] = {"step": "await_video", "title_id": row["id"]}
         await edit_or_reply(cq.message,
             f"➕ **Add Episode — {row['title']}**\n"
             "Now send/forward the video file. It adds automatically.",
-            [CANCEL_BTN])
+            [nav_row(f"adm:poster:{aid}")])
         return
     if data.startswith("adm:posterdub:"):
         aid = int(data.split(":")[2])
@@ -783,9 +836,7 @@ async def admin_callback(_, cq):
             await edit_or_reply(cq.message,
                 f"{'🇮🇳' if new_val else '⚪'} **{row['title']}** Hindi Dub "
                 f"{'ON — in Schedule' if new_val else 'OFF'}",
-                [[InlineKeyboardButton("⬅️ Back",
-                                       callback_data=f"adm:poster:{aid}")],
-                 CANCEL_BTN])
+                [nav_row(f"adm:poster:{aid}")])
         return
     if data.startswith("adm:postersched:"):
         aid = int(data.split(":")[2])
@@ -795,7 +846,7 @@ async def admin_callback(_, cq):
                     "Saturday","Sunday"]
             await edit_or_reply(cq.message, "🗓 Pick upload day:",
                 [[InlineKeyboardButton(d, callback_data=f"adm:day:{row['id']}:{d}")]
-                 for d in days] + [CANCEL_BTN])
+                 for d in days] + [nav_row(f"adm:poster:{aid}")])
         return
     if data.startswith("adm:posterpin:"):
         _, _, section, aid = data.split(":", 3)
@@ -809,8 +860,7 @@ async def admin_callback(_, cq):
         await site_api("PUT", "/api/admin/settings", cfg)
         await edit_or_reply(cq.message,
             f"📌 **{title}** pinned first in {SECTIONS[section]}",
-            [[InlineKeyboardButton("⬅️ Back", callback_data=f"adm:poster:{aid}")],
-             CANCEL_BTN])
+            [nav_row(f"adm:poster:{aid}")])
         return
     if data.startswith("adm:posterhide:"):
         aid = int(data.split(":")[2])
@@ -821,16 +871,14 @@ async def admin_callback(_, cq):
         cfg["hidden"] = hidden
         await site_api("PUT", "/api/admin/settings", cfg)
         await edit_or_reply(cq.message, "🚫 Hidden from homepage.",
-            [[InlineKeyboardButton("⬅️ Back to Posters",
-                                   callback_data="adm:browse:trending")],
-             CANCEL_BTN])
+            [nav_row("adm:browse:trending", "⬅️ Back to Posters")])
         return
 
     if data.startswith("adm:posterquality:"):
         aid = int(data.split(":")[2])
         row = await ensure_title(aid)
         if not row:
-            await edit_or_reply(cq.message, "❌ Title not found.")
+            await edit_or_reply(cq.message, "❌ Title not found.", [nav_row(f"adm:poster:{aid}")])
             return
         import json as _json
         try:
@@ -842,28 +890,32 @@ async def admin_callback(_, cq):
                 "No episodes yet. Add Episode first, then add quality.",
                 [[InlineKeyboardButton("➕ Add Episode",
                                        callback_data=f"adm:posterep:{aid}")],
-                 CANCEL_BTN])
+                 nav_row(f"adm:poster:{aid}")])
             return
         await edit_or_reply(cq.message,
             f"🎚 **Add Quality — {row['title']}**\nPick episode:",
             [[InlineKeyboardButton(f"Ep {e.get('n')}",
-                                   callback_data=f"adm:qep:{row['id']}:{e.get('n')}")]
-             for e in eps] + [CANCEL_BTN])
+                                   callback_data=f"adm:qep:{row['id']}:{e.get('n')}:{aid}")]
+             for e in eps] + [nav_row(f"adm:poster:{aid}")])
         return
     if data.startswith("adm:qep:"):
-        _, _, tid, ep_n = data.split(":", 3)
+        parts = data.split(":"); tid, ep_n = parts[2], parts[3]
+        aid = parts[4] if len(parts) > 4 else ""
         await edit_or_reply(cq.message, "🎚 Pick quality:",
             [[InlineKeyboardButton(f"{q}p",
-                                   callback_data=f"adm:q:{tid}:{ep_n}:{q}")]
-             for q in (360, 480, 720, 1080)] + [CANCEL_BTN])
+                                   callback_data=f"adm:q:{tid}:{ep_n}:{q}:{aid}")]
+             for q in (360, 480, 720, 1080)] +
+            [nav_row(f"adm:posterquality:{aid}" if aid else "adm:panel")])
         return
     if data.startswith("adm:q:"):
-        _, _, tid, ep_n, quality = data.split(":", 4)
+        parts = data.split(":"); tid, ep_n, quality = parts[2], parts[3], parts[4]
+        aid = parts[5] if len(parts) > 5 else ""
         _pending[uid] = {"step": "await_video_quality", "title_id": int(tid),
                          "ep_n": int(ep_n), "quality": quality}
         await edit_or_reply(cq.message,
             f"🎚 Send the **{quality}p** video file for Episode {ep_n}. "
-            "It will attach as quality option.", [CANCEL_BTN])
+            "It will attach as quality option.",
+            [nav_row(f"adm:qep:{tid}:{ep_n}:{aid}" if aid else "adm:panel")])
         return
     if data == "adm:titles":
         await send_titles(cq.message, edit=True); return
@@ -884,31 +936,37 @@ async def admin_callback(_, cq):
             [[InlineKeyboardButton("🚫 Hide a Title", callback_data="sec:pin:hidden")],
              [InlineKeyboardButton("🧹 Clear All Pins", callback_data="sec:clear")],
              [InlineKeyboardButton("🚫 Unhide All", callback_data="sec:unhide")],
-             CANCEL_BTN])
+             BACK_BTN])
+        return
+    if data == "adm:panel":
+        _pending.pop(uid, None)
+        await edit_or_reply(cq.message, ADMIN_PANEL_TEXT, ADMIN_PANEL_BUTTONS)
         return
     if data == "adm:cancel":
         _pending.pop(uid, None)
-        await edit_or_reply(cq.message, "❌ Cancelled. /admin for panel.")
+        await edit_or_reply(cq.message, "❌ Cancelled.\n\n" + ADMIN_PANEL_TEXT,
+                            ADMIN_PANEL_BUTTONS)
         return
     if data.startswith("adm:addep:"):
         tid = int(data.split(":")[2])
         _pending[uid] = {"step": "await_video", "title_id": tid}
         await edit_or_reply(cq.message,
             "➕ **Add Episode**\nNow send/forward the video file here. "
-            "It will be added to this title automatically.", [CANCEL_BTN])
+            "It will be added to this title automatically.",
+            [nav_row("adm:titles")])
         return
     if data.startswith("adm:edit:"):
         tid = int(data.split(":")[2])
         _pending[uid] = {"step": "edit_title", "title_id": tid}
         await edit_or_reply(cq.message,
-            "✏️ Send the new title name:", [CANCEL_BTN])
+            "✏️ Send the new title name:", [nav_row("adm:titles")])
         return
     if data.startswith("adm:del:"):
         tid = int(data.split(":")[2])
         await edit_or_reply(cq.message, "🗑 Delete this title from website?",
             [[InlineKeyboardButton("✅ Yes, Delete",
-                                   callback_data=f"adm:delyes:{tid}"),
-              InlineKeyboardButton("❌ Cancel", callback_data="adm:cancel")]])
+                                   callback_data=f"adm:delyes:{tid}")],
+             nav_row("adm:titles")])
         return
     if data.startswith("adm:delyes:"):
         tid = int(data.split(":")[2])
@@ -922,18 +980,77 @@ async def admin_callback(_, cq):
         await edit_or_reply(cq.message,
             "🚫 Send anime name to hide from homepage:"
             if section == "hidden" else
-            f"📌 Send anime name to pin to {SECTIONS[section]}:")
+            f"📌 Send anime name to pin to {SECTIONS[section]}:",
+            [nav_row("adm:upcoming" if section == "upcoming" else "adm:sections")])
         return
-    if data == "sec:clearupcoming":
-        cfg = await get_settings(); cfg["upcoming"] = []
-        await site_api("PUT", "/api/admin/settings", cfg)
-        await edit_or_reply(cq.message, "✅ Upcoming cleared. Default list showing.")
+    if data in ("sec:clearupcoming", "adm:upreset"):
+        cfg = await get_settings()
+        ok = await save_upcoming(cfg, [dict(x) for x in DEFAULT_UPCOMING])
+        await edit_or_reply(cq.message,
+            "✅ Upcoming reset to default list." if ok else "❌ Failed to save.",
+            [nav_row("adm:upcoming", "⬅️ Back to Upcoming")])
         return
     if data == "adm:upcoming":
-        cfg = await get_settings(); pins = cfg.get("upcoming", [])
-        await edit_or_reply(cq.message, "🔜 **Upcoming Animes**\n" + (", ".join(x["title"] for x in pins) or "Default Jan 2027 list showing."),
-            [[InlineKeyboardButton("➕ Add Upcoming Anime", callback_data="sec:pin:upcoming")],
-             [InlineKeyboardButton("🧹 Clear My Upcoming", callback_data="sec:clearupcoming")], CANCEL_BTN])
+        await send_upcoming(cq.message, edit=True)
+        return
+    if data == "adm:upadd":
+        _pending[uid] = {"step": "sec_search", "section": "upcoming_list"}
+        await edit_or_reply(cq.message,
+            "➕ Send anime name to add to Upcoming Animes:",
+            [nav_row("adm:upcoming", "⬅️ Back to Upcoming")])
+        return
+    if data.startswith("adm:upedit:"):
+        aid = int(data.split(":")[2])
+        cfg = await get_settings(); items = upcoming_list_from(cfg)
+        item = next((x for x in items if int(x["id"]) == aid), None)
+        if not item:
+            await edit_or_reply(cq.message, "❌ Not in Upcoming list.",
+                [nav_row("adm:upcoming", "⬅️ Back to Upcoming")]); return
+        await edit_or_reply(cq.message,
+            f"🔜 **{item.get('title','Untitled')}**\n"
+            f"Date: {item.get('date') or 'not set'}\nAniList ID: {aid}",
+            [[InlineKeyboardButton("✏️ Edit Title",
+                                   callback_data=f"adm:uptitle:{aid}"),
+              InlineKeyboardButton("🗓 Edit Date",
+                                   callback_data=f"adm:update:{aid}")],
+             [InlineKeyboardButton("🗑 Delete from Upcoming",
+                                   callback_data=f"adm:updel:{aid}")],
+             nav_row("adm:upcoming", "⬅️ Back to Upcoming")])
+        return
+    if data.startswith("adm:uptitle:"):
+        aid = int(data.split(":")[2])
+        _pending[uid] = {"step": "up_title", "anilist_id": aid}
+        await edit_or_reply(cq.message, "✏️ Send the new Upcoming title name:",
+            [nav_row(f"adm:upedit:{aid}")])
+        return
+    if data.startswith("adm:update:"):
+        aid = int(data.split(":")[2])
+        _pending[uid] = {"step": "up_date", "anilist_id": aid}
+        await edit_or_reply(cq.message,
+            "🗓 Send release date, e.g. `1 Jan 2027` (or `clear` for no date):",
+            [nav_row(f"adm:upedit:{aid}")])
+        return
+    if data.startswith("adm:updel:"):
+        aid = int(data.split(":")[2])
+        cfg = await get_settings(); items = upcoming_list_from(cfg)
+        item = next((x for x in items if int(x["id"]) == aid), None)
+        await edit_or_reply(cq.message,
+            f"🗑 Delete **{item.get('title','this anime') if item else 'this anime'}** "
+            "from Upcoming Animes on website?",
+            [[InlineKeyboardButton("✅ Yes, Delete",
+                                   callback_data=f"adm:updelyes:{aid}")],
+             nav_row("adm:upcoming", "⬅️ Back to Upcoming")])
+        return
+    if data.startswith("adm:updelyes:"):
+        aid = int(data.split(":")[2])
+        cfg = await get_settings()
+        items = [x for x in upcoming_list_from(cfg) if int(x["id"]) != aid]
+        ok = await save_upcoming(cfg, items)
+        if ok:
+            await send_upcoming(cq.message, edit=True)
+        else:
+            await edit_or_reply(cq.message, "❌ Failed to save. Check ADMIN_PASSWORD match.",
+                [nav_row("adm:upcoming", "⬅️ Back to Upcoming")])
         return
     if data in ("sec:clear", "sec:unhide"):
         cfg = await get_settings()
@@ -942,7 +1059,8 @@ async def admin_callback(_, cq):
         else:
             cfg["hidden"] = []
         await site_api("PUT", "/api/admin/settings", cfg)
-        await edit_or_reply(cq.message, "✅ Done. Homepage updated.")
+        await edit_or_reply(cq.message, "✅ Done. Homepage updated.",
+            [nav_row("adm:sections", "⬅️ Back to Sections")])
         return
     if data.startswith("sec:ani:"):
         pending = _pending.get(uid, {})
@@ -950,7 +1068,7 @@ async def admin_callback(_, cq):
         try:
             m = await fetch_anilist(data.split(":")[2])
         except Exception:  # noqa: BLE001
-            await edit_or_reply(cq.message, "❌ AniList fetch failed. Try again.")
+            await edit_or_reply(cq.message, "❌ AniList fetch failed. Try again.", [BACK_BTN])
             return
         title = (m.get("title") or {}).get("english") or \
                 (m.get("title") or {}).get("romaji") or "Untitled"
@@ -963,8 +1081,29 @@ async def admin_callback(_, cq):
             status, _ = await site_api("PUT", "/api/admin/settings", cfg)
             await edit_or_reply(cq.message,
                 f"🚫 **{title}** hidden from homepage"
-                if status == 200 else "❌ Failed to save. Check ADMIN_PASSWORD match.")
+                if status == 200 else "❌ Failed to save. Check ADMIN_PASSWORD match.",
+                [nav_row("adm:sections", "⬅️ Back to Sections")])
             _pending.pop(uid, None)
+            return
+        if section in ("upcoming", "upcoming_list"):
+            items = upcoming_list_from(cfg)
+            if any(int(x["id"]) == int(m["id"]) for x in items):
+                _pending.pop(uid, None)
+                await edit_or_reply(cq.message,
+                    f"ℹ️ **{title}** is already in Upcoming Animes.",
+                    [nav_row("adm:upcoming", "⬅️ Back to Upcoming")])
+                return
+            items.append({"id": int(m["id"]), "title": title,
+                          "image": m.get("image", ""), "score": 0, "date": ""})
+            cfg["hidden"] = [h for h in cfg.get("hidden", []) if h != int(m["id"])]
+            ok = await save_upcoming(cfg, items)
+            _pending.pop(uid, None)
+            if ok:
+                await send_upcoming(cq.message, edit=True)
+            else:
+                await edit_or_reply(cq.message,
+                    "❌ Failed to save. Check ADMIN_PASSWORD match.",
+                    [nav_row("adm:upcoming", "⬅️ Back to Upcoming")])
             return
         pins = [x for x in cfg.get(section, []) if x["id"] != int(m["id"])]
         pins.insert(0, {"id": int(m["id"]), "title": title,
@@ -974,7 +1113,8 @@ async def admin_callback(_, cq):
         status, _ = await site_api("PUT", "/api/admin/settings", cfg)
         await edit_or_reply(cq.message,
             f"📌 **{title}** pinned first in {SECTIONS[section]}"
-            if status == 200 else "❌ Failed to save. Check ADMIN_PASSWORD match.")
+            if status == 200 else "❌ Failed to save. Check ADMIN_PASSWORD match.",
+            [nav_row("adm:sections", "⬅️ Back to Sections")])
         _pending.pop(uid, None)
         return
     if data == "adm:titles":
@@ -1015,21 +1155,21 @@ async def admin_callback(_, cq):
         days = ["Monday","Tuesday","Wednesday","Thursday","Friday","Saturday","Sunday"]
         await edit_or_reply(cq.message, "🗓 Pick upload day:",
             [[InlineKeyboardButton(d, callback_data=f"adm:day:{tid}:{d}")]
-             for d in days] + [CANCEL_BTN])
+             for d in days] + [nav_row("adm:manage")])
         return
     if data.startswith("adm:day:"):
         _, _, tid, day = data.split(":", 3)
         _pending[uid] = {"step": "sched_time", "title_id": int(tid), "day": day}
         await edit_or_reply(cq.message,
             f"🗓 {day} selected. Now send upload time, e.g. `7 PM` "
-            "(or send `skip`):", [CANCEL_BTN])
+            "(or send `skip`):", [nav_row(f"adm:sched:{tid}")])
         return
     if data.startswith("adm:ani:"):
         pending = _pending.get(uid, {})
         try:
             m = await fetch_anilist(data.split(":")[2])
         except Exception:  # noqa: BLE001
-            await edit_or_reply(cq.message, "❌ AniList fetch failed. Try again.")
+            await edit_or_reply(cq.message, "❌ AniList fetch failed. Try again.", [BACK_BTN])
             return
         title = (m.get("title") or {}).get("english") or \
                 (m.get("title") or {}).get("romaji") or "Untitled"
@@ -1043,12 +1183,13 @@ async def admin_callback(_, cq):
                 f"✅ **{title}** added to website"
                 + (" with Episode 1" if eps else
                    ". Now send a video and tap ➕ Add to Website.")
-                + f"\n▶️ {WEBSITE_URL}/anime/{m.get('id')}")
+                + f"\n▶️ {WEBSITE_URL}/anime/{m.get('id')}",
+                [BACK_BTN])
             _pending.pop(uid, None)
         else:
             await edit_or_reply(cq.message,
                 "❌ Failed to add. ADMIN_PASSWORD in Render must match "
-                "Cloudflare secret.")
+                "Cloudflare secret.", [BACK_BTN])
         return
 
 @bot.on_message(filters.private & filters.text & ~filters.command(
@@ -1076,6 +1217,28 @@ async def admin_text(_, message: Message):
                 f"✅ **{row['title']}** scheduled: {pending['day']}"
                 + ("" if time_text.lower() == "skip" else f" · {time_text}")
                 + "\n🇮🇳 Hindi Dub ON — visible in Schedule section.")
+        return
+    if pending.get("step") in ("up_title", "up_date") and is_admin(message):
+        cfg = await get_settings(); items = upcoming_list_from(cfg)
+        aid = pending.get("anilist_id")
+        item = next((x for x in items if int(x["id"]) == aid), None)
+        _pending.pop(message.from_user.id, None)
+        if not item:
+            await message.reply_text("❌ Not in Upcoming list.",
+                reply_markup=InlineKeyboardMarkup(
+                    [nav_row("adm:upcoming", "⬅️ Back to Upcoming")]))
+            return
+        if pending["step"] == "up_title":
+            item["title"] = message.text.strip()[:200]
+        else:
+            val = message.text.strip()
+            item["date"] = "" if val.lower() in ("clear", "skip", "none") else val[:60]
+        ok = await save_upcoming(cfg, items)
+        await message.reply_text(
+            f"✅ Upcoming updated: **{item['title']}**" +
+            (f" — {item['date']}" if item.get("date") else "")
+            if ok else "❌ Failed to save. Check ADMIN_PASSWORD match.")
+        await send_upcoming(message)
         return
     if pending.get("step") in ("search", "sec_search") and is_admin(message):
         pending.pop("step", None)
@@ -1169,7 +1332,8 @@ async def media_handler(client: Client, message: Message):
         _pending[message.from_user.id] = {"stream_url": stream_url}
     buttons = [[InlineKeyboardButton("➕ Add to Website", callback_data="adm:add:pending")],
                [InlineKeyboardButton("▶️ Watch Online", url=watch_url)],
-               [InlineKeyboardButton("⬇️ Download", url=f"{stream_url}?dl=1")]]
+               [InlineKeyboardButton("⬇️ Download", url=f"{stream_url}?dl=1")],
+               BACK_BTN]
     if WEBSITE_URL:
         buttons.insert(0, [InlineKeyboardButton("🌐 Open Anicore Website",
                                                 url=WEBSITE_URL)])
