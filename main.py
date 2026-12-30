@@ -79,7 +79,7 @@ ALLOWED_EMBED_HOSTS = {
     h.strip().lower()
     for h in env(
         "ALLOWED_EMBED_HOSTS",
-        "muse.ai,anicoreanimes.online,www.anicoreanimes.online",
+        "anicoreanimes.online,www.anicoreanimes.online",
     ).split(",")
     if h.strip()
 }
@@ -1692,7 +1692,7 @@ async def stream_file(request: web.Request) -> web.StreamResponse:
         status = 206
 
     length = end - start + 1 if file_size else 0
-    disposition = "attachment" if request.query.get("dl") else "inline"
+    disposition = "inline"
     headers = {
         "Content-Type": mime,
         "Accept-Ranges": "bytes",
@@ -1700,7 +1700,6 @@ async def stream_file(request: web.Request) -> web.StreamResponse:
         "Cache-Control": "private, max-age=86400",
         # Set here too: this response is prepared (headers sent) inside the
         # handler, before the CORS middleware could add them.
-        "Access-Control-Allow-Origin": "*",
         "Access-Control-Expose-Headers":
             "Content-Range, Content-Length, Accept-Ranges, Content-Type",
     }
@@ -1709,6 +1708,13 @@ async def stream_file(request: web.Request) -> web.StreamResponse:
     if status == 206:
         headers["Content-Range"] = f"bytes {start}-{end}/{file_size}"
 
+    _origin = request.headers.get("Origin", "")
+    _ohost = (urlparse(_origin).hostname or "").lower() if _origin else ""
+    if _ohost and (_ohost in ALLOWED_EMBED_HOSTS or any(_ohost.endswith("." + h) for h in ALLOWED_EMBED_HOSTS)):
+        headers["Access-Control-Allow-Origin"] = _origin
+        headers["Vary"] = "Origin"
+    elif _origin in ("", "null"):
+        headers["Access-Control-Allow-Origin"] = "*"
     response = web.StreamResponse(status=status, headers=headers)
     await response.prepare(request)
     if request.method == "HEAD" or length == 0:
