@@ -1786,7 +1786,18 @@ async def cors_middleware(request: web.Request, handler):
             response = await handler(request)
         except web.HTTPException as exc:
             response = exc
-    response.headers["Access-Control-Allow-Origin"] = "*"
+    origin = request.headers.get("Origin", "")
+    ohost = (urlparse(origin).hostname or "").lower() if origin else ""
+    if ohost and (ohost in ALLOWED_EMBED_HOSTS or any(ohost.endswith("." + h) for h in ALLOWED_EMBED_HOSTS)):
+        response.headers["Access-Control-Allow-Origin"] = origin
+        response.headers["Vary"] = "Origin"
+    elif origin in ("", "null") and request.path.startswith(("/stream/", "/thumb/")):
+        # sandboxed opaque-origin player; signed token still gates file
+        response.headers["Access-Control-Allow-Origin"] = "*"
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()")
     response.headers["Access-Control-Allow-Methods"] = "GET, HEAD, OPTIONS"
     response.headers["Access-Control-Allow-Headers"] = "Range, Content-Type"
     response.headers["Access-Control-Expose-Headers"] = (
