@@ -273,17 +273,60 @@ async def register_commands() -> None:
         log.exception("could not register bot commands")
 
 
+# ------------------------------------------------------------- clean UI
+# Every bot screen: short title + status visible first, long details in a
+# blockquote. More than a few lines -> expandable (collapsed) blockquote,
+# tap to open. Keeps the PM clean and easy to understand.
+def bq(text: str) -> str:
+    return f"<blockquote>{text}</blockquote>" if text else ""
+
+def bqx(text: str) -> str:
+    return f"<blockquote expandable>{text}</blockquote>" if text else ""
+
+def details(text: str) -> str:
+    """Blockquote for detail text; expandable when it is long."""
+    if not text:
+        return ""
+    return bqx(text) if text.count("\n") >= 4 or len(text) > 280 else bq(text)
+
+def ui(title: str, body: str = "", more: str = "") -> str:
+    parts = [title]
+    if body:
+        parts.append(body)
+    if more:
+        parts.append(details(more))
+    return "\n".join(parts)
+
+def esc(text) -> str:
+    return html.escape(str(text or ""))
+
+COMMANDS_TEXT = (
+    "<b>Commands</b> (tap to copy)\n"
+    "`/admin` Admin panel\n"
+    "`/browse` Posters — add episode / quality\n"
+    "`/titles` My titles\n"
+    "`/schedule` Hindi Dub + schedule\n"
+    "`/sections` Homepage sections\n"
+    "`/upcoming` Upcoming animes\n"
+    "`/trending` `/popular` `/toprated` Posters\n"
+    "`/search PSYREN` Add new anime\n"
+    "`/episode` Add episode help\n"
+    "`/skip` Skip Intro/Outro times\n"
+    "`/hide` Hide title\n"
+    "`/cancel` Cancel")
+
 @bot.on_message(filters.command(["start", "help"]) & filters.private)
 async def start_cmd(_, message: Message):
-    await message.reply_text(
-        "👋 **Anicore Stream Bot**\n\n"
-        "Send or forward me any video / document file and I'll give you:\n"
-        "▶️ a **Watch link** with the Anicore player\n"
-        "🧩 an **embed code** to put the video on your website\n\n"
-        "Playback is website-only: videos play inside your Anicore "
-        "website, not from a shared direct link.\n\n"
-        'Commands (tap to copy):\n`/admin` panel\n`/schedule` schedule manage\n`/hindi` Hindi Dub manage\n`/trending` Trending posters\n`/popular` Popular posters\n`/toprated` Top Rated posters\n`/upcoming` Upcoming edit/delete\n`/titles` my titles\n`/browse` browse posters\n`/sections` home sections pin/hide\n`/search PSYREN` add new anime\n`/episode` add episode help\n`/skip` Skip Intro/Outro times\n`/hide` hide title\n`/cancel` cancel',
-    )
+    await message.reply_text(ui(
+        "👋 <b>Anicore Stream Bot</b>",
+        "Forward episodes here — I add them to your website.\n"
+        "Video auto-deletes from PM after adding.",
+        "<b>Easy way</b>\n"
+        "1. Forward episodes in bulk (filename S01E10)\n"
+        "2. I auto-add episode + quality\n"
+        "3. ✅ Added message comes, video is removed\n\n"
+        "🔒 Playback is website-only. Direct links do not play.\n\n"
+        + COMMANDS_TEXT))
 
 
 @bot.on_message(filters.command("website") & filters.private)
@@ -460,23 +503,22 @@ async def session_cmd(_, message: Message):
         "`SESSION_STRING` = below string, save + redeploy once.\n\n"
         f"`{exported}`\n\n⚠️ Keep secret, like a password.")
 
-ADMIN_PANEL_TEXT = (
-        "🛠 **Anicore Admin**\n\n"
-        "Easiest flow:\n"
-        "1️⃣ Forward episodes in bulk — filename S01E10 auto-adds, "
-        "video auto-deletes from PM after adding\n"
-        "   Or send one video file here\n"
-        "2️⃣ Tap **➕ Add to Website**\n"
-        "3️⃣ Pick an existing title, or search AniList for a new one\n"
-        "4️⃣ Episode is added and plays on the site\n\n"
-        "All access is here in bot:\n"
-        "• Send video → Add to Website (episode)\n"
-        "• /browse posters → episode, quality, Hindi Dub, schedule, pin, hide\n"
-        "• /titles → edit, delete, duplicates\n"
-        "• /manage → Hindi Dub + schedule\n"
-        "• /sections → pin/hide home sections\n"
-        "• /upcoming → manage Upcoming Animes\n"
-        "• /search <name> → add new anime\n• /skip → Skip Intro/Outro times\n\n"'Commands (tap to copy):\n`/admin` panel\n`/schedule` schedule manage\n`/hindi` Hindi Dub manage\n`/trending` Trending posters\n`/popular` Popular posters\n`/toprated` Top Rated posters\n`/upcoming` Upcoming edit/delete\n`/titles` my titles\n`/browse` browse posters\n`/sections` home sections pin/hide\n`/search PSYREN` add new anime\n`/episode` add episode help\n`/skip` Skip Intro/Outro times\n`/hide` hide title\n`/cancel` cancel')
+ADMIN_PANEL_TEXT = ui(
+    "🛠 <b>Anicore Admin</b>",
+    "Forward episodes in bulk — filename S01E10 auto-adds.\n"
+    "Video auto-deletes from PM after adding.",
+    "<b>How to add</b>\n"
+    "1. Forward episodes here (bulk is ok)\n"
+    "2. I read anime name, episode, quality from filename\n"
+    "3. ✅ Added — check on website\n"
+    "No match? I show buttons, tap correct anime.\n\n"
+    "<b>Buttons below</b>\n"
+    "🖼 Browse Posters — episode, quality, Hindi Dub, schedule, pin, hide\n"
+    "📺 My Titles — edit, delete, duplicates\n"
+    "🇮🇳 Manage Hindi Dub — dub on/off + schedule\n"
+    "📌 Home Sections — pin / hide\n"
+    "🔜 Upcoming Animes — edit, delete, add\n\n"
+    + COMMANDS_TEXT)
 ADMIN_PANEL_BUTTONS = [
             [InlineKeyboardButton("🖼 Browse Posters", callback_data="adm:browse:trending"),
              InlineKeyboardButton("📺 My Titles", callback_data="adm:titles")],
@@ -537,7 +579,7 @@ async def send_titles(message: Message, edit: bool = False, note: str = ""):
         except Exception:  # noqa: BLE001
             eps = 0
         dub = " 🇮🇳" if t.get("hindi_dub") else ""
-        lines.append(f"• **{t['title']}** — {eps} ep(s){dub}")
+        lines.append(f"• <b>{esc(t['title'])}</b> — {eps} ep{dub}")
         buttons.append([
             InlineKeyboardButton(f"➕ Ep · {t['title'][:18]}",
                                  callback_data=f"adm:addep:{t['id']}"),
@@ -552,9 +594,10 @@ async def send_titles(message: Message, edit: bool = False, note: str = ""):
                     InlineKeyboardButton("🧹 Remove Duplicates",
                                          callback_data="adm:dedupe")])
     buttons.append(BACK_BTN)
-    text = ((note + "\n\n") if note else "") + \
-        ("📺 **Your Added Titles** (existing hero/trending posters: "
-         "tap Browse below)\n" + "\n".join(lines))
+    text = ((note + "\n") if note else "") + ui(
+        f"📺 <b>My Titles</b> · {len(results)} title(s)",
+        "Tap a button below. Posters: tap Browse.",
+        "\n".join(lines))
     if edit:
         await edit_or_reply(message, text, buttons)
     else:
@@ -610,10 +653,13 @@ async def do_search(message: Message, query: str, edit_message=None):
     buttons.append(nav_row("adm:upcoming" if _sec in ("upcoming", "upcoming_list")
                            else "adm:sections" if _sec else "adm:panel"))
     if edit_message:
-        await edit_or_reply(edit_message, "🔎 **AniList results** — tap to add:",
+        await edit_or_reply(edit_message,
+                            ui("🔎 <b>AniList Results</b>",
+                               "Tap correct anime to add."),
                             buttons)
     else:
-        await message.reply_text("🔎 **AniList results** — tap to add:",
+        await message.reply_text(ui("🔎 <b>AniList Results</b>",
+                                    "Tap correct anime to add."),
                                  reply_markup=InlineKeyboardMarkup(buttons))
 
 async def fetch_anilist(anilist_id: str):
@@ -672,7 +718,7 @@ async def send_manage(message: Message, edit: bool = False, note: str = ""):
     for t in results[:12]:
         dub = "🇮🇳 ON" if t.get("hindi_dub") else "OFF"
         sched = f"{t.get('schedule_day') or 'No day'} {t.get('schedule_time') or ''}".strip()
-        lines.append(f"• **{t['title']}** — Hindi Dub {dub} · 🗓 {sched}")
+        lines.append(f"• <b>{esc(t['title'])}</b> — Hindi Dub {dub} · 🗓 {sched}")
         buttons.append([
             InlineKeyboardButton(f"🇮🇳 {t['title'][:16]}",
                                  callback_data=f"adm:dub:{t['id']}"),
@@ -682,8 +728,10 @@ async def send_manage(message: Message, edit: bool = False, note: str = ""):
             InlineKeyboardButton("🗑", callback_data=f"adm:del:{t['id']}"),
         ])
     buttons.append(BACK_BTN)
-    text = ((note + "\n\n") if note else "") + \
-        "🛠 **Manage Titles**\n" + "\n".join(lines)
+    text = ((note + "\n") if note else "") + ui(
+        f"🇮🇳 <b>Hindi Dub + Schedule</b> · {len(results)} title(s)",
+        "Tap 🇮🇳 for dub on/off, 🗓 for schedule day/time.",
+        "\n".join(lines))
     if edit:
         await edit_or_reply(message, text, buttons)
     else:
@@ -736,11 +784,12 @@ def skip_fields(row: dict) -> dict:
             for k in ("intro_start", "intro_end", "outro_start", "outro_end")}
 
 async def send_skip_menu(message, row: dict, edit: bool = True, back="adm:skip", note: str = ""):
-    text = ((note + "\n\n") if note else "") + \
-        (f"⏭ **Skip Intro/Outro — {row['title']}**\n"
-            f"Intro: {fmt_skip(row.get('intro_start'), row.get('intro_end'))}\n"
-            f"Outro: {fmt_skip(row.get('outro_start'), row.get('outro_end'))}\n\n"
-            "Same times apply to all episodes. No time = no button.")
+    text = ((note + "\n") if note else "") + ui(
+        f"⏭ <b>Skip Intro/Outro</b>\n<b>{esc(row['title'])}</b>",
+        "",
+        f"🎬 Intro: {fmt_skip(row.get('intro_start'), row.get('intro_end'))}\n"
+        f"🏁 Outro: {fmt_skip(row.get('outro_start'), row.get('outro_end'))}\n\n"
+        "Same times for all episodes.\nNo time set = no skip button.")
     buttons = [
         [InlineKeyboardButton("🎬 Set Intro", callback_data=f"adm:skipintro:{row['id']}"),
          InlineKeyboardButton("🏁 Set Outro", callback_data=f"adm:skipoutro:{row['id']}")],
@@ -767,12 +816,14 @@ async def send_skip_list(message: Message, edit: bool = False):
         return
     lines, buttons = [], []
     for t in results[:12]:
-        lines.append(f"• **{t['title']}** — Intro {fmt_skip(t.get('intro_start'), t.get('intro_end'))}"
+        lines.append(f"• <b>{esc(t['title'])}</b> — Intro {fmt_skip(t.get('intro_start'), t.get('intro_end'))}"
                      f" · Outro {fmt_skip(t.get('outro_start'), t.get('outro_end'))}")
         buttons.append([InlineKeyboardButton(f"⏭ {t['title'][:30]}",
                                              callback_data=f"adm:skip:{t['id']}")])
     buttons.append(BACK_BTN)
-    text = "⏭ **Skip Intro/Outro** — pick anime:\n" + "\n".join(lines)
+    text = ui("⏭ <b>Skip Intro/Outro</b>",
+              "Tap anime, then set intro / outro time.",
+              "\n".join(lines))
     if edit:
         await edit_or_reply(message, text, buttons)
     else:
@@ -831,11 +882,11 @@ async def save_upcoming(cfg, items):
 async def send_upcoming(message, edit=False, note: str = ""):
     cfg = await get_settings()
     items = upcoming_list_from(cfg)
-    note = ""
     if not isinstance(cfg.get("upcoming_list"), list):
         if not await save_upcoming(cfg, items):
-            note = "\n⚠️ Could not save list to website. Check ADMIN_PASSWORD match."
-    lines = [f"{i+1}. **{x.get('title','Untitled')}**" +
+            note = ((note + "\n") if note else "") + \
+                "⚠️ Could not save list to website. Check ADMIN_PASSWORD match."
+    lines = [f"{i+1}. <b>{esc(x.get('title','Untitled'))}</b>" +
              (f" — {x['date']}" if x.get("date") else "")
              for i, x in enumerate(items)]
     buttons = [[InlineKeyboardButton(f"✏️ {str(x.get('title',''))[:26]}",
@@ -847,10 +898,10 @@ async def send_upcoming(message, edit=False, note: str = ""):
     buttons.append([InlineKeyboardButton("↩️ Reset Default List",
                                          callback_data="adm:upreset")])
     buttons.append(BACK_BTN)
-    text = ((note + "\n\n") if note else "") + \
-        ("🔜 **Upcoming Animes** (website list — tap ✏️ to edit "
-            "title/date, 🗑 to delete)\n" +
-            ("\n".join(lines) or "No upcoming anime. Add one below.") + note)
+    text = ((note + "\n") if note else "") + ui(
+        f"🔜 <b>Upcoming Animes</b> · {len(items)} title(s)",
+        "Website list. Tap ✏️ edit title/date, 🗑 delete.",
+        "\n".join(lines) or "No upcoming anime. Add one below.")
     if edit:
         await edit_or_reply(message, text, buttons)
     else:
@@ -866,10 +917,10 @@ async def sections_cmd(_, message: Message):
         pins = cfg.get(key, [])
         lines.append(f"{label}: " + (", ".join(x["title"] for x in pins) or "auto"))
     lines.append(f"🚫 Hidden: {len(cfg.get('hidden', []))} title(s)")
-    await message.reply_text(
-        "🏠 **Homepage Sections**\n" + "\n".join(lines) +
-        "\n\nPin a title = it shows first in that section. "
-        "Rest stays auto from AniList.",
+    await message.reply_text(ui(
+        "📌 <b>Homepage Sections</b>",
+        "Pin = title shows first. Rest is auto.",
+        "\n".join(esc(line) for line in lines)),
         reply_markup=InlineKeyboardMarkup(
             [[InlineKeyboardButton(f"📌 Pin to {label}",
                                    callback_data=f"sec:pin:{key}")]
@@ -914,13 +965,16 @@ async def toprated_cmd(_, message: Message):
 async def episode_cmd(_, message: Message):
     if not await admin_guard(message):
         return
-    await message.reply_text(
-        "▶️ **Add Episode**\n"
+    await message.reply_text(ui(
+        "▶️ <b>Add Episode</b>",
+        "Easiest: forward episodes in bulk. Filename S01E10 auto-adds.",
+        "<b>One video</b>\n"
         "1. Send video file here\n"
-        "2. Tap **➕ Add to Website**\n"
-        "3. Pick anime / search name\n"
-        "4. Episode number + quality\n\n"
-        "Extra quality: `/browse` → poster → Add Quality",
+        "2. Tap ➕ Add to Website\n"
+        "3. Pick anime / search name\n\n"
+        "<b>Extra quality</b>\n"
+        "`/browse` → poster → Add Quality\n"
+        "Or forward same episode in other quality (480p/1080p)."),
         reply_markup=InlineKeyboardMarkup([
             [InlineKeyboardButton("🖼 Browse Posters", callback_data="adm:browse:trending")],
             BACK_BTN]))
@@ -1205,8 +1259,8 @@ async def send_browse(message: Message, section: str, edit: bool = False):
         buttons.append([InlineKeyboardButton(
             f"{name[:34]}{mark}{dub}", callback_data=f"adm:poster:{m['id']}")])
     buttons.append(BACK_BTN)
-    text = (f"🖼 **Existing Posters — {SECTIONS[section]}**\n"
-            "Tap a poster to manage it / add episodes:")
+    text = ui(f"🖼 <b>Posters — {SECTIONS[section]}</b>",
+              "Tap a poster: add episode, quality, Hindi Dub, schedule.")
     if edit:
         await edit_or_reply(message, text, buttons)
     else:
@@ -1271,9 +1325,11 @@ async def admin_callback(_, cq):
         dub = "🇮🇳 Hindi Dub ON" if row and row.get("hindi_dub") else "Hindi Dub OFF"
         skip_line = (f"⏭ Intro {fmt_skip(row.get('intro_start'), row.get('intro_end'))}"
                      f" · Outro {fmt_skip(row.get('outro_start'), row.get('outro_end'))}\n") if row else ""
-        await edit_or_reply(cq.message,
-            f"🖼 **{title}**\n{eps} episode(s) added · {dub}\n{skip_line}"
-            f"▶️ {WEBSITE_URL}/anime/{aid}",
+        await edit_or_reply(cq.message, ui(
+            f"🖼 <b>{esc(title)}</b>",
+            f"{eps} episode(s) added · {dub}",
+            (skip_line +
+             f"▶️ {WEBSITE_URL}/anime/{aid}").strip()),
             [[InlineKeyboardButton("➕ Add Episode",
                                    callback_data=f"adm:posterep:{aid}")],
              [InlineKeyboardButton("🎚 Add Quality (360/480/720/1080)",
@@ -1957,15 +2013,14 @@ async def media_handler(client: Client, message: Message):
     if WEBSITE_URL:
         buttons.insert(0, [InlineKeyboardButton("🌐 Open Anicore Website",
                                                 url=WEBSITE_URL)])
-    await status.edit_text(
-        f"✅ **{clean_title(name)}**\n"
-        f"📦 Size: {human_size(size)}\n\n"
-        f"▶️ **Watch:** {watch_url}\n\n"
-        "🧩 **Embed on your website:**\n"
-        f"`{embed_code}`\n\n"
-        "🔒 Playback only works inside your website"
-        + ("" if EMBED_ONLY else " (EMBED_ONLY is off, direct links also work)")
-        + ".",
+    await status.edit_text(ui(
+        f"✅ <b>{esc(clean_title(name))}</b>",
+        f"📦 {human_size(size)} · Link ready.",
+        f"▶️ <b>Watch</b>\n{watch_url}\n\n"
+        f"🧩 <b>Embed code</b>\n<code>{esc(embed_code)}</code>\n\n"
+        "🔒 Playback only inside your website"
+        + ("" if EMBED_ONLY else " (EMBED_ONLY off, direct links also work)")
+        + "."),
         reply_markup=InlineKeyboardMarkup(buttons),
         link_preview_options=LinkPreviewOptions(is_disabled=True),
     )
@@ -2436,9 +2491,10 @@ async def main() -> None:
         try:
             await bot.send_message(
                 uid,
-                "🟢 **Bot is online**"
-                + (f"\nCommit: `{commit}`" if commit else "")
-                + "\n/admin · /browse · /titles · /sections",
+                ui("🟢 <b>Bot is online</b>",
+                   "Forward episodes, or tap /admin.",
+                   (f"Commit: `{commit}`\n" if commit else "")
+                   + "/admin · /browse · /titles · /sections"),
             )
         except Exception:  # noqa: BLE001 - notification is best-effort
             log.exception("online notification failed for %s", uid)
