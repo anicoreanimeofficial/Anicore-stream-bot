@@ -379,7 +379,8 @@ async def session_cmd(_, message: Message):
 ADMIN_PANEL_TEXT = (
         "🛠 **Anicore Admin**\n\n"
         "Easiest flow:\n"
-        "1️⃣ Send/forward a video file here\n"
+        "1️⃣ Forward episodes in bulk — filename S01E10 auto-adds\n"
+        "   Or send one video file here\n"
         "2️⃣ Tap **➕ Add to Website**\n"
         "3️⃣ Pick an existing title, or search AniList for a new one\n"
         "4️⃣ Episode is added and plays on the site\n\n"
@@ -749,6 +750,188 @@ async def ensure_title(anilist_id: int):
     return next((t for t in data.get("results", [])
                  if t["id"] == created.get("id")), None)
 
+
+# ------------------------------------------------------------- bulk auto-fetch
+# Site catalog (HINDI_DUB + UPCOMING from anicoreanimes.online) for filename
+# matching when no custom title row exists yet.
+SITE_CATALOG = [(161645, 'The Apothecary Diaries'), (206814, 'Dragon Ball Super: Beerus'), (202269, 'Love Unseen Beneath the Clear Night Sky'), (128712, 'The Detective Is Already Dead'), (148116, 'The Iceblade Sorcerer Shall Rule the World'), (205909, 'Firefly Wedding'), (185736, 'My Hero Academia: Vigilantes'), (196187, 'Smoking Behind the Supermarket with You'), (178869, 'Clevatess'), (170942, 'Blue Box'), (174576, 'Wistoria: Wand and Sword'), (153360, 'Reborn as a Vending Machine, I Now Wander the Dungeon'), (147105, 'Witch Hat Atelier'), (195600, 'Daemons of the Shadow Realm'), (11771, "Kuroko's Basketball"), (146850, 'Farming Life in Another World'), (183161, 'The Beginning After the End'), (196144, 'SNOWBALL EARTH'), (197754, 'LIAR GAME'), (180523, 'A Wild Last Boss Appeared!'), (204011, 'PSYREN'), (167152, 'Sentenced to Be a Hero'), (156092, 'To Be Hero X'), (105310, 'Fire Force'), (163144, 'TRIGUN STARGAZE'), (142770, 'Suzume'), (124080, 'Horimiya'), (105333, 'Dr. STONE'), (151807, 'Solo Leveling'), (101922, 'Demon Slayer: Kimetsu no Yaiba'), (113415, 'JUJUTSU KAISEN'), (20, 'Naruto'), (1735, 'Naruto: Shippuden'), (21, 'ONE PIECE'), (16498, 'Attack on Titan'), (127230, 'Chainsaw Man'), (140960, 'SPY x FAMILY'), (97940, 'Black Clover'), (154587, 'Frieren: Beyond Journey’s End'), (171018, 'DAN DA DAN'), (153288, 'Kaiju No. 8'), (20464, 'HAIKYU!!'), (5114, 'Fullmetal Alchemist: Brotherhood'), (150672, 'OSHI NO KO'), (99263, 'The Rising of the Shield Hero'), (20605, 'Tokyo Ghoul'), (21459, 'My Hero Academia'), (21087, 'One-Punch Man'), (11061, 'Hunter x Hunter (2011)'), (21507, 'Mob Psycho 100'), (21355, 'Re:ZERO -Starting Life in Another World-'), (6702, 'Fairy Tail'), (101280, 'That Time I Got Reincarnated as a Slime'), (14719, "JoJo's Bizarre Adventure (TV)"), (120120, 'Tokyo Revengers'), (108465, 'Mushoku Tensei: Jobless Reincarnation'), (1535, 'Death Note'), (177709, 'SAKAMOTO DAYS'), (124195, 'Baki Hanma'), (158539, 'Lookism'), (116674, 'BLEACH: Thousand-Year Blood War'), (20832, 'Overlord'), (137822, 'BLUE LOCK'), (20755, 'Assassination Classroom'), (98659, 'Classroom of the Elite'), (107693, 'Welcome to Demon School! Iruma-kun'), (159831, 'Zom 100: Bucket List of the Dead'), (100977, 'Cells at Work!'), (116006, 'The God of High School'), (199, 'Spirited Away'), (431, 'Howl‘s Moving Castle'), (164, 'Princess Mononoke'), (523, 'My Neighbor Totoro'), (512, "Kiki's Delivery Service"), (21519, 'Your Name.'), (20954, 'A Silent Voice'), (20661, 'Terror in Resonance'), (178533, 'Ranma1/2 (2024)'), (101348, 'Vinland Saga'), (106479, "BOFURI: I Don't Want to Get Hurt, so I'll Max Out My Defense."), (21175, 'Dragon Ball Super'), (97938, 'Boruto: Naruto Next Generations'), (181447, 'May I Ask for One Final Thing?'), (166910, 'The Fable'), (151801, 'MASHLE: MAGIC AND MUSCLES'), (151970, 'Shangri-La Frontier Season 3'), (199547, 'MARRIAGETOXIN Season 2'), (197620, 'Sekiro: No Defeat'), (21087, 'One-Punch Man Season 3 Part 2'), (186822, "The Guy She Was Interested In Wasn't a Guy At All"), (216624, 'SSS-Class Revival Hunter'), (209661, 'Magical Buffs: The Support Caster'), (153845, 'I Got a Cheat Skill in Another World Season 2'), (137667, 'Lord of Mysteries Season 2'), (213131, 'Fall in Love, You False Angels'), (197619, 'Bride of the Barrier Master'), (171630, 'THE ONE PIECE'), (207251, 'Welcome to Demon School! Iruma-kun: IruMafia Edition'), (204363, 'SAKAMOTO DAYS Season 2')]
+_bulk_lock = asyncio.Lock()  # serialize bulk writes: many forwards, no dupes
+_bulk_pending: dict[str, dict] = {}  # token -> parsed file awaiting AniList pick
+
+def normalize_title(text: str) -> str:
+    text = (text or "").lower().replace("&", " and ")
+    text = re.sub(r"[^a-z0-9]+", " ", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+def parse_episode_filename(name: str) -> dict | None:
+    """Parse '[Myanicore]The_Apothecary_Diaries-S01E10-720p-HEVC-[HIN].mkv'
+    -> {title, season, episode, quality}. None if no episode marker."""
+    raw = re.sub(r"\.(mkv|mp4|avi|mov|webm|m4v|ts)$", "", (name or "").strip(), flags=re.I)
+    if not raw:
+        return None
+    season, episode, marker = 1, None, None
+    m = re.search(r"(?i)\bS(\d{1,2})\s*[-._ ]?\s*E(\d{1,4})\b", raw)
+    if m:
+        season, episode, marker = int(m.group(1)), int(m.group(2)), m
+    if episode is None:
+        m = re.search(r"(?i)\bseason\s*(\d{1,2})\b.*?\b(?:episode|ep)\s*(\d{1,4})\b", raw)
+        if m:
+            season, episode, marker = int(m.group(1)), int(m.group(2)), m
+    if episode is None:
+        m = re.search(r"(?i)\b(?:episode|ep)\s*[-._ ]?\s*(\d{1,4})\b", raw)
+        if m:
+            episode, marker = int(m.group(1)), m
+    if episode is None:
+        m = re.search(r"(?i)(?:^|[-._ ])E(\d{1,4})(?:[-._ ]|$)", raw)
+        if m:
+            episode, marker = int(m.group(1)), m
+    if episode is None or episode <= 0:
+        return None
+    q = re.search(r"(?i)\b(2160|1440|1080|720|576|480|360|240)p\b", raw)
+    quality = q.group(1) if q else ""
+    title = raw[:marker.start()]
+    title = re.sub(r"\[[^\]]*\]|\([^)]*\)", " ", title)  # [Myanicore] etc
+    title = title.replace("_", " ").replace(".", " ")
+    title = re.sub(r"(?i)\b(19|20)\d{2}\b", " ", title)
+    title = re.sub(r"[-–—]+\s*$", "", title)
+    title = re.sub(r"\s+", " ", title).strip(" -–—")
+    if not title:
+        return None
+    return {"title": title, "season": season, "episode": episode,
+            "quality": quality}
+
+def match_catalog(title: str):
+    """Best unique catalog (anilist_id, title) for a parsed title, or None."""
+    import difflib
+    want = normalize_title(title)
+    if not want:
+        return None
+    scored = []
+    for aid, name in SITE_CATALOG:
+        have = normalize_title(name)
+        if have == want:
+            return aid, name
+        score = difflib.SequenceMatcher(None, want, have).ratio()
+        if want in have or have in want:
+            score = max(score, 0.92)
+        scored.append((score, aid, name))
+    scored.sort(reverse=True)
+    if scored and scored[0][0] >= 0.86 and \
+            (len(scored) == 1 or scored[0][0] - scored[1][0] >= 0.04):
+        return scored[0][1], scored[0][2]
+    return None
+
+def _episodes_of(row: dict) -> list:
+    import json as _json
+    try:
+        eps = _json.loads(row.get("episodes") or "[]")
+        return eps if isinstance(eps, list) else []
+    except Exception:  # noqa: BLE001
+        return []
+
+async def attach_parsed_episode(row: dict, parsed: dict, stream_url: str) -> str:
+    """Add episode/quality to a title row. Returns added/quality/skipped/failed.
+    Caller must hold _bulk_lock and pass a freshly fetched row."""
+    eps = _episodes_of(row)
+    season, ep_n, quality = parsed["season"], parsed["episode"], parsed["quality"]
+    ep = next((e for e in eps if int(e.get("n") or 0) == ep_n
+               and int(e.get("season") or 1) == season), None)
+    if ep is None:
+        ep = {"n": ep_n, "season": season, "url": stream_url}
+        if quality:
+            ep["qualities"] = {quality: stream_url}
+        eps.append(ep)
+        result = "added"
+    else:
+        qualities = ep.setdefault("qualities", {})
+        if quality and quality not in qualities:
+            qualities[quality] = stream_url
+            result = "quality"
+        elif not ep.get("url"):
+            ep["url"] = stream_url
+            if quality:
+                qualities.setdefault(quality, stream_url)
+            result = "added"
+        else:
+            return "skipped"  # same episode (+quality) already there
+    eps.sort(key=lambda e: (int(e.get("season") or 1), int(e.get("n") or 0)))
+    payload = {"title": row["title"], "image": row.get("image", ""),
+               "description": row.get("description", ""),
+               "anilist_id": row.get("anilist_id", 0), "episodes": eps,
+               "hindi_dub": bool(row.get("hindi_dub")),
+               "schedule_day": row.get("schedule_day", ""),
+               "schedule_time": row.get("schedule_time", "")}
+    status, _ = await site_api("PUT", f"/api/admin/titles/{row['id']}", payload)
+    return result if status == 200 else "failed"
+
+async def fresh_row(anilist_id: int = 0, title_id: int = 0, title: str = ""):
+    _, data = await site_api("GET", "/api/admin/titles")
+    rows = data.get("results", [])
+    if title_id:
+        return next((t for t in rows if t["id"] == title_id), None)
+    if anilist_id:
+        row = next((t for t in rows
+                    if int(t.get("anilist_id") or 0) == anilist_id), None)
+        if row:
+            return row
+    if title:
+        want = normalize_title(title)
+        return next((t for t in rows
+                     if normalize_title(t.get("title", "")) == want), None)
+    return None
+
+async def bulk_auto_add(message: Message, parsed: dict, stream_url: str) -> bool:
+    """Try automatic attach. True if handled (added/skipped/buttons sent)."""
+    async with _bulk_lock:
+        row = await fresh_row(title=parsed["title"])
+        catalog = match_catalog(parsed["title"])
+        if row is None and catalog:
+            row = await ensure_title(catalog[0])
+            if row:
+                row = await fresh_row(title_id=row["id"]) or row
+        if row is not None:
+            result = await attach_parsed_episode(row, parsed, stream_url)
+            label = (f"**{row['title']}** S{parsed['season']:02d}"
+                     f"E{parsed['episode']:02d}"
+                     + (f" {parsed['quality']}p" if parsed["quality"] else ""))
+            text = {
+                "added": f"✅ Added {label}",
+                "quality": f"🎚 Quality added {label}",
+                "skipped": f"⏭ Skipped duplicate {label}",
+                "failed": f"❌ Failed to save {label}. Check ADMIN_PASSWORD.",
+            }[result]
+            await message.reply_text(text,
+                link_preview_options=LinkPreviewOptions(is_disabled=True))
+            return True
+    # No match: offer AniList search results as buttons for this file.
+    token = hashlib.sha256(
+        f"{message.chat.id}:{message.id}:{stream_url}".encode()).hexdigest()[:12]
+    _bulk_pending[token] = {**parsed, "stream_url": stream_url}
+    buttons = []
+    try:
+        import aiohttp as _aio
+        url = ("https://consumet-api.onrender.com/meta/anilist/advanced-search"
+               f"?query={quote(parsed['title'])}&type=ANIME&page=1&perPage=5")
+        async with _aio.ClientSession() as session:
+            async with session.get(url, timeout=_aio.ClientTimeout(total=30)) as r:
+                results = (await r.json(content_type=None)).get("results", [])
+    except Exception:  # noqa: BLE001
+        results = []
+    for m in results[:5]:
+        name = (m.get("title") or {}).get("english") or \
+               (m.get("title") or {}).get("romaji") or "Untitled"
+        buttons.append([InlineKeyboardButton(
+            f"{name[:36]} ({m.get('releaseDate') or ''})",
+            callback_data=f"bulk:ani:{token}:{m.get('id')}")])
+    buttons.append([InlineKeyboardButton(
+        "➕ Add to Website (manual)", callback_data="adm:add:pending")])
+    await message.reply_text(
+        f"🔎 No match for **{parsed['title']}** "
+        f"S{parsed['season']:02d}E{parsed['episode']:02d}. "
+        "Tap correct anime, episode adds automatically:",
+        reply_markup=InlineKeyboardMarkup(buttons))
+    return True
+
 @bot.on_message(filters.command("browse") & filters.private)
 async def browse_cmd(_, message: Message):
     if not await admin_guard(message):
@@ -803,7 +986,7 @@ async def send_browse(message: Message, section: str, edit: bool = False):
     else:
         await message.reply_text(text, reply_markup=InlineKeyboardMarkup(buttons))
 
-@bot.on_callback_query(filters.regex(r"^(adm|sec):"))
+@bot.on_callback_query(filters.regex(r"^(adm|sec|bulk):"))
 async def admin_callback(_, cq):
     uid = cq.from_user.id
     data = cq.data
@@ -812,6 +995,28 @@ async def admin_callback(_, cq):
         await cq.answer("Admin only", show_alert=True)
         return
     await cq.answer()
+    if data.startswith("bulk:ani:"):
+        _, _, token, aid = data.split(":", 3)
+        parsed = _bulk_pending.pop(token, None)
+        if not parsed:
+            await cq.message.reply_text("⏳ That file expired. Forward it again.")
+            return
+        async with _bulk_lock:
+            row = await ensure_title(int(aid))
+            if row:
+                row = await fresh_row(title_id=row["id"]) or row
+                result = await attach_parsed_episode(
+                    row, parsed, parsed["stream_url"])
+            else:
+                result = "failed"
+        label = (f"S{parsed['season']:02d}E{parsed['episode']:02d}"
+                 + (f" {parsed['quality']}p" if parsed["quality"] else ""))
+        await cq.message.reply_text(
+            f"✅ Added **{row['title']}** {label}" if result == "added" else
+            f"🎚 Quality added **{row['title']}** {label}" if result == "quality" else
+            f"⏭ Skipped duplicate {label}" if result == "skipped" else
+            "❌ Failed to save. Check ADMIN_PASSWORD match.")
+        return
     if data == "adm:dedupe":
         status, result = await site_api("POST", "/api/admin/dedupe", {})
         await edit_or_reply(cq.message,
@@ -1327,6 +1532,16 @@ async def media_handler(client: Client, message: Message):
 
     watch_url, stream_url = links_for(chat_id, message_id)
     pending = _pending.get(message.from_user.id, {}) if message.from_user else {}
+    if pending.get("step") not in ("await_video", "await_video_quality") \
+            and is_admin(message):
+        parsed = parse_episode_filename(name) or \
+            parse_episode_filename(message.caption or "")
+        if parsed:
+            if message.from_user:
+                _pending[message.from_user.id] = {"stream_url": stream_url}
+            await status.delete()
+            await bulk_auto_add(message, parsed, stream_url)
+            return
     if pending.get("step") == "await_video_quality" and pending.get("title_id"):
         import json as _json
         _, data = await site_api("GET", "/api/admin/titles")
