@@ -327,11 +327,46 @@ async def edit_or_reply(message, text, buttons=None):
     try:
         await message.edit_text(text, reply_markup=markup,
                                 link_preview_options=LinkPreviewOptions(is_disabled=True))
-    except Exception:  # noqa: BLE001
+    except Exception as e:  # noqa: BLE001
+        if "MESSAGE_NOT_MODIFIED" in str(e) or "not modified" in str(e).lower():
+            return
         await message.reply_text(text, reply_markup=markup,
                                  link_preview_options=LinkPreviewOptions(is_disabled=True))
 
 _pending: dict[int, dict] = {}   # user_id -> {step, stream_url, title_id}
+
+def prompt_ref(message) -> dict:
+    """Remember the bot prompt message so a text-input flow can edit that
+    same message on save instead of sending a new one."""
+    return {"prompt_chat_id": message.chat.id,
+            "prompt_message_id": message.id}
+
+async def prompt_message(pending: dict):
+    chat_id = pending.get("prompt_chat_id")
+    message_id = pending.get("prompt_message_id")
+    if not chat_id or not message_id:
+        return None
+    try:
+        msg = await bot.get_messages(chat_id, message_id)
+        return msg if msg and not getattr(msg, "empty", False) else None
+    except Exception:  # noqa: BLE001
+        return None
+
+async def delete_user_message(message):
+    try:
+        await message.delete()
+    except Exception:  # noqa: BLE001
+        pass
+
+async def edit_prompt(pending: dict, fallback, text, buttons=None):
+    """Edit the original bot prompt; only reply new if it is gone."""
+    pm = await prompt_message(pending)
+    if pm:
+        await edit_or_reply(pm, text, buttons)
+        return pm
+    await fallback.reply_text(
+        text, reply_markup=InlineKeyboardMarkup(buttons) if buttons else None)
+    return None
 
 def is_admin(message: Message) -> bool:
     uid = message.from_user.id if message.from_user else 0
@@ -421,15 +456,19 @@ async def titles_cmd(_, message: Message):
         return
     await send_titles(message)
 
-async def send_titles(message: Message, edit: bool = False):
+async def send_titles(message: Message, edit: bool = False, note: str = ""):
     try:
         status, data = await site_api("GET", "/api/admin/titles")
     except Exception as e:  # noqa: BLE001
-        await message.reply_text(f"❌ Website API error: `{e}`")
+        text = f"❌ Website API error: `{e}`"
+        await edit_or_reply(message, text, [BACK_BTN]) if edit else \
+            await message.reply_text(text)
         return
     if status != 200:
-        await message.reply_text("❌ Admin login failed. ADMIN_PASSWORD in Render "
-                                 "must match the Cloudflare secret.")
+        text = ("❌ Admin login failed. ADMIN_PASSWORD in Render "
+                "must match the Cloudflare secret.")
+        await edit_or_reply(message, text, [BACK_BTN]) if edit else \
+            await message.reply_text(text)
         return
     results = data.get("results", [])
     if not results:
@@ -464,8 +503,9 @@ async def send_titles(message: Message, edit: bool = False):
                     InlineKeyboardButton("🧹 Remove Duplicates",
                                          callback_data="adm:dedupe")])
     buttons.append(BACK_BTN)
-    text = ("📺 **Your Added Titles** (existing hero/trending posters: "
-            "tap Browse below)\n" + "\n".join(lines))
+    text = ((note + "\n\n") if note else "") + \
+        ("📺 **Your Added Titles** (existing hero/trending posters: "
+         "tap Browse below)\n" + "\n".join(lines))
     if edit:
         await edit_or_reply(message, text, buttons)
     else:
@@ -477,13 +517,13 @@ async def search_cmd(_, message: Message):
         return
     query = " ".join(message.command[1:]).strip()
     if not query:
-        _pending[message.from_user.id] = {"step": "search"}
-        await message.reply_text("🔎 Send the anime name to search AniList:",
+        sent = await message.reply_text("🔎 Send the anime name to search AniList:",
             reply_markup=InlineKeyboardMarkup([BACK_BTN]))
+        _pending[message.from_user.id] = {"step": "search", **prompt_ref(sent)}
         return
     await do_search(message, query)
 
-async def do_search(message: Message, query: str):
+async def do_search(message: Message, query: str, edit_message=None):
     import aiohttp as _aio
     from urllib.parse import quote as _q
     url = ("https://consumet-api.onrender.com/meta/anilist/advanced-search"
@@ -493,12 +533,20 @@ async def do_search(message: Message, query: str):
             async with session.get(url, timeout=_aio.ClientTimeout(total=30)) as r:
                 data = await r.json(content_type=None)
     except Exception as e:  # noqa: BLE001
-        await message.reply_text(f"❌ AniList search failed: `{e}`")
+        text = f"❌ AniList search failed: `{e}`"
+        if edit_message:
+            await edit_or_reply(edit_message, text, [BACK_BTN])
+        else:
+            await message.reply_text(text)
         return
     results = data.get("results", [])
     if not results:
-        await message.reply_text("No AniList results. Try another name.",
-            reply_markup=InlineKeyboardMarkup([BACK_BTN]))
+        text = "No AniList results. Try another name."
+        if edit_message:
+            await edit_or_reply(edit_message, text, [BACK_BTN])
+        else:
+            await message.reply_text(text,
+                reply_markup=InlineKeyboardMarkup([BACK_BTN]))
         return
     _pending.setdefault(message.from_user.id, {})["search"] = results
     buttons = []
@@ -512,8 +560,12 @@ async def do_search(message: Message, query: str):
     _sec = _pending.get(message.from_user.id, {}).get("section")
     buttons.append(nav_row("adm:upcoming" if _sec in ("upcoming", "upcoming_list")
                            else "adm:sections" if _sec else "adm:panel"))
-    await message.reply_text("🔎 **AniList results** — tap to add:",
-                             reply_markup=InlineKeyboardMarkup(buttons))
+    if edit_message:
+        await edit_or_reply(edit_message, "🔎 **AniList results** — tap to add:",
+                            buttons)
+    else:
+        await message.reply_text("🔎 **AniList results** — tap to add:",
+                                 reply_markup=InlineKeyboardMarkup(buttons))
 
 async def fetch_anilist(anilist_id: str):
     import aiohttp as _aio
@@ -547,15 +599,19 @@ async def add_episode(message: Message, title_row: dict, stream_url: str):
         await message.reply_text("❌ Failed to save episode on website.")
 
 
-async def send_manage(message: Message, edit: bool = False):
+async def send_manage(message: Message, edit: bool = False, note: str = ""):
     status, data = await site_api("GET", "/api/admin/titles")
     if status != 200:
-        await message.reply_text("❌ Admin login failed. Check ADMIN_PASSWORD.")
+        text = "❌ Admin login failed. Check ADMIN_PASSWORD."
+        await edit_or_reply(message, text, [BACK_BTN]) if edit else \
+            await message.reply_text(text)
         return
     results = data.get("results", [])
     if not results:
-        await message.reply_text("No titles yet. /search <name> to add one.",
-            reply_markup=InlineKeyboardMarkup([BACK_BTN]))
+        text = "No titles yet. /search <name> to add one."
+        await edit_or_reply(message, text, [BACK_BTN]) if edit else \
+            await message.reply_text(text,
+                reply_markup=InlineKeyboardMarkup([BACK_BTN]))
         return
     lines, buttons = [], []
     for t in results[:12]:
@@ -571,7 +627,8 @@ async def send_manage(message: Message, edit: bool = False):
             InlineKeyboardButton("🗑", callback_data=f"adm:del:{t['id']}"),
         ])
     buttons.append(BACK_BTN)
-    text = "🛠 **Manage Titles**\n" + "\n".join(lines)
+    text = ((note + "\n\n") if note else "") + \
+        "🛠 **Manage Titles**\n" + "\n".join(lines)
     if edit:
         await edit_or_reply(message, text, buttons)
     else:
@@ -623,8 +680,9 @@ def skip_fields(row: dict) -> dict:
     return {k: int(row.get(k) if row.get(k) is not None else -1)
             for k in ("intro_start", "intro_end", "outro_start", "outro_end")}
 
-async def send_skip_menu(message, row: dict, edit: bool = True, back="adm:skip"):
-    text = (f"⏭ **Skip Intro/Outro — {row['title']}**\n"
+async def send_skip_menu(message, row: dict, edit: bool = True, back="adm:skip", note: str = ""):
+    text = ((note + "\n\n") if note else "") + \
+        (f"⏭ **Skip Intro/Outro — {row['title']}**\n"
             f"Intro: {fmt_skip(row.get('intro_start'), row.get('intro_end'))}\n"
             f"Outro: {fmt_skip(row.get('outro_start'), row.get('outro_end'))}\n\n"
             "Same times apply to all episodes. No time = no button.")
@@ -641,12 +699,16 @@ async def send_skip_menu(message, row: dict, edit: bool = True, back="adm:skip")
 async def send_skip_list(message: Message, edit: bool = False):
     status, data = await site_api("GET", "/api/admin/titles")
     if status != 200:
-        await message.reply_text("❌ Admin login failed. Check ADMIN_PASSWORD.")
+        text = "❌ Admin login failed. Check ADMIN_PASSWORD."
+        await edit_or_reply(message, text, [BACK_BTN]) if edit else \
+            await message.reply_text(text)
         return
     results = data.get("results", [])
     if not results:
-        await message.reply_text("No titles yet. Upload an episode first, then /skip.",
-            reply_markup=InlineKeyboardMarkup([BACK_BTN]))
+        text = "No titles yet. Upload an episode first, then /skip."
+        await edit_or_reply(message, text, [BACK_BTN]) if edit else \
+            await message.reply_text(text,
+                reply_markup=InlineKeyboardMarkup([BACK_BTN]))
         return
     lines, buttons = [], []
     for t in results[:12]:
@@ -665,7 +727,7 @@ async def update_title_fields(message: Message, title_id: int, **changes):
     _, data = await site_api("GET", "/api/admin/titles")
     row = next((t for t in data.get("results", []) if t["id"] == title_id), None)
     if not row:
-        await message.reply_text("Title not found.")
+        await edit_or_reply(message, "Title not found.", [BACK_BTN])
         return None
     import json as _json
     try:
@@ -711,7 +773,7 @@ async def save_upcoming(cfg, items):
     status, _ = await site_api("PUT", "/api/admin/settings", cfg)
     return status == 200
 
-async def send_upcoming(message, edit=False):
+async def send_upcoming(message, edit=False, note: str = ""):
     cfg = await get_settings()
     items = upcoming_list_from(cfg)
     note = ""
@@ -730,7 +792,8 @@ async def send_upcoming(message, edit=False):
     buttons.append([InlineKeyboardButton("↩️ Reset Default List",
                                          callback_data="adm:upreset")])
     buttons.append(BACK_BTN)
-    text = ("🔜 **Upcoming Animes** (website list — tap ✏️ to edit "
+    text = ((note + "\n\n") if note else "") + \
+        ("🔜 **Upcoming Animes** (website list — tap ✏️ to edit "
             "title/date, 🗑 to delete)\n" +
             ("\n".join(lines) or "No upcoming anime. Add one below.") + note)
     if edit:
@@ -817,13 +880,15 @@ async def skip_cmd(_, message: Message):
 async def hide_cmd(_, message: Message):
     if not await admin_guard(message):
         return
-    _pending[message.from_user.id] = {"step": "sec_search", "section": "hidden"}
     query = " ".join(message.command[1:]).strip()
     if query:
+        _pending[message.from_user.id] = {"step": "sec_search", "section": "hidden"}
         await do_search(message, query)
     else:
-        await message.reply_text("🚫 Send anime name to hide from homepage:",
+        sent = await message.reply_text("🚫 Send anime name to hide from homepage:",
             reply_markup=InlineKeyboardMarkup([nav_row("adm:sections")]))
+        _pending[message.from_user.id] = {"step": "sec_search",
+            "section": "hidden", **prompt_ref(sent)}
 
 
 async def ensure_title(anilist_id: int):
@@ -1096,7 +1161,7 @@ async def admin_callback(_, cq):
         _, _, token, aid = data.split(":", 3)
         parsed = _bulk_pending.pop(token, None)
         if not parsed:
-            await cq.message.reply_text("⏳ That file expired. Forward it again.")
+            await edit_or_reply(cq.message, "⏳ That file expired. Forward it again.", [BACK_BTN])
             return
         async with _bulk_lock:
             row = await ensure_title(int(aid))
@@ -1108,7 +1173,7 @@ async def admin_callback(_, cq):
                 result = "failed"
         label = (f"S{parsed['season']:02d}E{parsed['episode']:02d}"
                  + (f" {parsed['quality']}p" if parsed["quality"] else ""))
-        await cq.message.reply_text(
+        await edit_or_reply(cq.message,
             f"✅ Added **{row['title']}** {label}" if result == "added" else
             f"🎚 Quality added **{row['title']}** {label}" if result == "quality" else
             f"⏭ Skipped duplicate {label}" if result == "skipped" else
@@ -1116,10 +1181,9 @@ async def admin_callback(_, cq):
         return
     if data == "adm:dedupe":
         status, result = await site_api("POST", "/api/admin/dedupe", {})
-        await edit_or_reply(cq.message,
-            f"🧹 Removed {result.get('removed',0)} duplicate(s)."
+        await send_titles(cq.message, edit=True,
+            note=f"🧹 Removed {result.get('removed',0)} duplicate(s)."
             if status == 200 else "❌ Cleanup failed.")
-        await send_titles(cq.message)
         return
     if data.startswith("adm:browse:"):
         await send_browse(cq.message, data.split(":")[2], edit=True)
@@ -1181,7 +1245,7 @@ async def admin_callback(_, cq):
     if data.startswith(("adm:skipintro:", "adm:skipoutro:")):
         kind = "intro" if data.startswith("adm:skipintro:") else "outro"
         tid = int(data.split(":")[2])
-        _pending[uid] = {"step": f"skip_{kind}", "title_id": tid}
+        _pending[uid] = {"step": f"skip_{kind}", "title_id": tid, **prompt_ref(cq.message)}
         example = "`0:00-1:30`" if kind == "intro" else "`21:20-end` or `21:20-22:50`"
         await edit_or_reply(cq.message,
             f"⏭ Send {kind} time like {example}\n"
@@ -1340,7 +1404,7 @@ async def admin_callback(_, cq):
         return
     if data.startswith("adm:edit:"):
         tid = int(data.split(":")[2])
-        _pending[uid] = {"step": "edit_title", "title_id": tid}
+        _pending[uid] = {"step": "edit_title", "title_id": tid, **prompt_ref(cq.message)}
         await edit_or_reply(cq.message,
             "✏️ Send the new title name:", [nav_row("adm:titles")])
         return
@@ -1354,12 +1418,11 @@ async def admin_callback(_, cq):
     if data.startswith("adm:delyes:"):
         tid = int(data.split(":")[2])
         await site_api("DELETE", f"/api/admin/titles/{tid}")
-        await edit_or_reply(cq.message, "🗑 Deleted.")
-        await send_titles(cq.message)
+        await send_titles(cq.message, edit=True, note="🗑 Deleted.")
         return
     if data.startswith("sec:pin:"):
         section = data.split(":")[2]
-        _pending[uid] = {"step": "sec_search", "section": section}
+        _pending[uid] = {"step": "sec_search", "section": section, **prompt_ref(cq.message)}
         await edit_or_reply(cq.message,
             "🚫 Send anime name to hide from homepage:"
             if section == "hidden" else
@@ -1377,7 +1440,7 @@ async def admin_callback(_, cq):
         await send_upcoming(cq.message, edit=True)
         return
     if data == "adm:upadd":
-        _pending[uid] = {"step": "sec_search", "section": "upcoming_list"}
+        _pending[uid] = {"step": "sec_search", "section": "upcoming_list", **prompt_ref(cq.message)}
         await edit_or_reply(cq.message,
             "➕ Send anime name to add to Upcoming Animes:",
             [nav_row("adm:upcoming", "⬅️ Back to Upcoming")])
@@ -1402,13 +1465,13 @@ async def admin_callback(_, cq):
         return
     if data.startswith("adm:uptitle:"):
         aid = int(data.split(":")[2])
-        _pending[uid] = {"step": "up_title", "anilist_id": aid}
+        _pending[uid] = {"step": "up_title", "anilist_id": aid, **prompt_ref(cq.message)}
         await edit_or_reply(cq.message, "✏️ Send the new Upcoming title name:",
             [nav_row(f"adm:upedit:{aid}")])
         return
     if data.startswith("adm:update:"):
         aid = int(data.split(":")[2])
-        _pending[uid] = {"step": "up_date", "anilist_id": aid}
+        _pending[uid] = {"step": "up_date", "anilist_id": aid, **prompt_ref(cq.message)}
         await edit_or_reply(cq.message,
             "🗓 Send release date, e.g. `1 Jan 2027` (or `clear` for no date):",
             [nav_row(f"adm:upedit:{aid}")])
@@ -1511,8 +1574,9 @@ async def admin_callback(_, cq):
     if data.startswith("adm:pick:"):
         pending = _pending.get(uid, {})
         if not pending.get("stream_url"):
-            await cq.message.reply_text(
-                "Send a video first, tap **➕ Add to Website**, then pick the title.")
+            await edit_or_reply(cq.message,
+                "Send a video first, tap **➕ Add to Website**, then pick the title.",
+                [BACK_BTN])
             return
         _, data2 = await site_api("GET", "/api/admin/titles")
         row = next((t for t in data2.get("results", [])
@@ -1528,10 +1592,9 @@ async def admin_callback(_, cq):
         if row:
             new_val = not bool(row.get("hindi_dub"))
             await update_title_fields(cq.message, tid, hindi_dub=new_val)
-            await send_manage(cq.message, edit=True)
-            await cq.message.reply_text(
-                f"{'🇮🇳' if new_val else '⚪'} **{row['title']}** Hindi Dub "
-                f"{'ON — now in Schedule section' if new_val else 'OFF'}")
+            await send_manage(cq.message, edit=True,
+                note=f"{'🇮🇳' if new_val else '⚪'} **{row['title']}** Hindi Dub "
+                     f"{'ON — now in Schedule section' if new_val else 'OFF'}")
         return
     if data.startswith("adm:sched:"):
         tid = int(data.split(":")[2])
@@ -1542,7 +1605,7 @@ async def admin_callback(_, cq):
         return
     if data.startswith("adm:day:"):
         _, _, tid, day = data.split(":", 3)
-        _pending[uid] = {"step": "sched_time", "title_id": int(tid), "day": day}
+        _pending[uid] = {"step": "sched_time", "title_id": int(tid), "day": day, **prompt_ref(cq.message)}
         await edit_or_reply(cq.message,
             f"🗓 {day} selected. Now send upload time, e.g. `7 PM` "
             "(or send `skip`):", [nav_row(f"adm:sched:{tid}")])
@@ -1578,79 +1641,126 @@ async def admin_callback(_, cq):
 @bot.on_message(filters.private & filters.text & ~filters.command(
     ["start", "help", "website", "ping", "id", "admin", "titles", "search", "manage", "schedule", "hindi", "hindidub", "trending", "popular", "toprated", "top", "episode", "quality", "addepisode", "sections", "upcoming", "hide", "cancel", "browse", "session", "skip"]))
 async def admin_text(_, message: Message):
-    pending = _pending.get(message.from_user.id, {})
-    if pending.get("step") == "edit_title" and is_admin(message):
-        new_name = message.text.strip()[:200]
-        row = await update_title_fields(message, pending["title_id"],
-                                        title=new_name)
-        _pending.pop(message.from_user.id, None)
-        await message.reply_text(
-            f"✏️ Renamed to **{new_name}**" if row else "❌ Rename failed.")
-        await send_titles(message)
+    # Text-input flows: edit the original bot prompt message on save and
+    # delete the user's input message, so the chat does not fill with
+    # prompt / input / confirmation / menu messages.
+    uid = message.from_user.id
+    pending = _pending.get(uid, {})
+    step = pending.get("step")
+    if not step or not is_admin(message):
         return
-    if pending.get("step") in ("skip_intro", "skip_outro") and is_admin(message):
-        kind = pending["step"].split("_")[1]
+    pm = await prompt_message(pending)
+
+    if step == "edit_title":
+        new_name = message.text.strip()[:200]
+        row = await update_title_fields(pm or message, pending["title_id"],
+                                        title=new_name)
+        if not row:
+            await edit_prompt(pending, message, "❌ Rename failed. Send again:",
+                              [nav_row("adm:titles")])
+            return
+        _pending.pop(uid, None)
+        await delete_user_message(message)
+        if pm:
+            await send_titles(pm, edit=True,
+                              note=f"✏️ Renamed to **{new_name}**")
+        else:
+            await message.reply_text(f"✏️ Renamed to **{new_name}**")
+            await send_titles(message)
+        return
+
+    if step in ("skip_intro", "skip_outro"):
+        kind = step.split("_")[1]
         parsed = parse_skip_range(message.text, allow_end=(kind == "outro"))
         if parsed is None:
-            await message.reply_text(
+            await edit_prompt(pending, message,
                 "❌ Wrong format. Send like `0:00-1:30`"
                 + (" or `21:20-end`" if kind == "outro" else "")
                 + ", or `clear`:",
-                reply_markup=InlineKeyboardMarkup(
-                    [nav_row(f"adm:skip:{pending['title_id']}")]))
+                [nav_row(f"adm:skip:{pending['title_id']}")])
             return
-        _pending.pop(message.from_user.id, None)
         row = await update_title_fields(
-            message, pending["title_id"],
+            pm or message, pending["title_id"],
             **{f"{kind}_start": parsed[0], f"{kind}_end": parsed[1]})
-        if row:
-            row = await fresh_row(title_id=pending["title_id"]) or row
-            await message.reply_text(
-                f"✅ **{row['title']}** {kind}: "
+        if not row:
+            await edit_prompt(pending, message,
+                "❌ Failed to save. Check ADMIN_PASSWORD match. Send again:",
+                [nav_row(f"adm:skip:{pending['title_id']}")])
+            return
+        _pending.pop(uid, None)
+        await delete_user_message(message)
+        row = await fresh_row(title_id=pending["title_id"]) or row
+        note = (f"✅ **{row['title']}** {kind}: "
                 f"{fmt_skip(parsed[0], parsed[1])}"
                 + (" (no button)" if parsed[0] < 0 else ""))
-            await send_skip_menu(message, row, edit=False)
+        if pm:
+            await send_skip_menu(pm, row, edit=True, note=note)
         else:
-            await message.reply_text("❌ Failed to save. Check ADMIN_PASSWORD match.")
+            await message.reply_text(note)
+            await send_skip_menu(message, row, edit=False)
         return
-    if pending.get("step") == "sched_time" and is_admin(message):
+
+    if step == "sched_time":
         time_text = message.text.strip()
         row = await update_title_fields(
-            message, pending["title_id"], hindi_dub=True,
+            pm or message, pending["title_id"], hindi_dub=True,
             schedule_day=pending["day"],
             schedule_time="" if time_text.lower() == "skip" else time_text)
-        _pending.pop(message.from_user.id, None)
-        if row:
-            await message.reply_text(
-                f"✅ **{row['title']}** scheduled: {pending['day']}"
+        if not row:
+            await edit_prompt(pending, message,
+                "❌ Failed to save. Send upload time again, e.g. `7 PM`:",
+                [nav_row(f"adm:sched:{pending['title_id']}")])
+            return
+        _pending.pop(uid, None)
+        await delete_user_message(message)
+        note = (f"✅ **{row['title']}** scheduled: {pending['day']}"
                 + ("" if time_text.lower() == "skip" else f" · {time_text}")
                 + "\n🇮🇳 Hindi Dub ON — visible in Schedule section.")
+        if pm:
+            await send_manage(pm, edit=True, note=note)
+        else:
+            await message.reply_text(note)
         return
-    if pending.get("step") in ("up_title", "up_date") and is_admin(message):
+
+    if step in ("up_title", "up_date"):
         cfg = await get_settings(); items = upcoming_list_from(cfg)
         aid = pending.get("anilist_id")
         item = next((x for x in items if int(x["id"]) == aid), None)
-        _pending.pop(message.from_user.id, None)
         if not item:
-            await message.reply_text("❌ Not in Upcoming list.",
-                reply_markup=InlineKeyboardMarkup(
-                    [nav_row("adm:upcoming", "⬅️ Back to Upcoming")]))
+            _pending.pop(uid, None)
+            await edit_prompt(pending, message, "❌ Not in Upcoming list.",
+                              [nav_row("adm:upcoming", "⬅️ Back to Upcoming")])
             return
-        if pending["step"] == "up_title":
+        if step == "up_title":
             item["title"] = message.text.strip()[:200]
         else:
             val = message.text.strip()
             item["date"] = "" if val.lower() in ("clear", "skip", "none") else val[:60]
         ok = await save_upcoming(cfg, items)
-        await message.reply_text(
-            f"✅ Upcoming updated: **{item['title']}**" +
-            (f" — {item['date']}" if item.get("date") else "")
-            if ok else "❌ Failed to save. Check ADMIN_PASSWORD match.")
-        await send_upcoming(message)
+        if not ok:
+            await edit_prompt(pending, message,
+                "❌ Failed to save. Check ADMIN_PASSWORD match. Send again:",
+                [nav_row(f"adm:upedit:{aid}")])
+            return
+        _pending.pop(uid, None)
+        await delete_user_message(message)
+        note = (f"✅ Upcoming updated: **{item['title']}**" +
+                (f" — {item['date']}" if item.get("date") else ""))
+        if pm:
+            await send_upcoming(pm, edit=True, note=note)
+        else:
+            await message.reply_text(note)
+            await send_upcoming(message)
         return
-    if pending.get("step") in ("search", "sec_search") and is_admin(message):
+
+    if step in ("search", "sec_search"):
         pending.pop("step", None)
-        await do_search(message, message.text.strip())
+        pending.pop("prompt_chat_id", None)
+        pending.pop("prompt_message_id", None)
+        await do_search(message, message.text.strip(), edit_message=pm)
+        if pm:
+            await delete_user_message(message)
+        return
 
 @bot.on_message((filters.video | filters.document | filters.animation | filters.audio))
 async def media_handler(client: Client, message: Message):
