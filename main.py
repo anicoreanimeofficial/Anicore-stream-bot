@@ -252,6 +252,7 @@ BOT_COMMANDS = [
     BotCommand("popular", "Browse Popular posters"),
     BotCommand("toprated", "Browse Top Rated posters"),
     BotCommand("episode", "How to add episode / quality"),
+    BotCommand("skip", "Set Skip Intro/Outro times"),
     BotCommand("sections", "Manage Trending/Popular/Top sections"),
     BotCommand("upcoming", "Manage Upcoming Animes section"),
     BotCommand("hide", "Hide a title from homepage"),
@@ -281,7 +282,7 @@ async def start_cmd(_, message: Message):
         "🧩 an **embed code** to put the video on your website\n\n"
         "Playback is website-only: videos play inside your Anicore "
         "website, not from a shared direct link.\n\n"
-        'Commands (tap to copy):\n`/admin` panel\n`/schedule` schedule manage\n`/hindi` Hindi Dub manage\n`/trending` Trending posters\n`/popular` Popular posters\n`/toprated` Top Rated posters\n`/upcoming` Upcoming edit/delete\n`/titles` my titles\n`/browse` browse posters\n`/sections` home sections pin/hide\n`/search PSYREN` add new anime\n`/episode` add episode help\n`/hide` hide title\n`/cancel` cancel',
+        'Commands (tap to copy):\n`/admin` panel\n`/schedule` schedule manage\n`/hindi` Hindi Dub manage\n`/trending` Trending posters\n`/popular` Popular posters\n`/toprated` Top Rated posters\n`/upcoming` Upcoming edit/delete\n`/titles` my titles\n`/browse` browse posters\n`/sections` home sections pin/hide\n`/search PSYREN` add new anime\n`/episode` add episode help\n`/skip` Skip Intro/Outro times\n`/hide` hide title\n`/cancel` cancel',
     )
 
 
@@ -391,7 +392,7 @@ ADMIN_PANEL_TEXT = (
         "• /manage → Hindi Dub + schedule\n"
         "• /sections → pin/hide home sections\n"
         "• /upcoming → manage Upcoming Animes\n"
-        "• /search <name> → add new anime\n\n"'Commands (tap to copy):\n`/admin` panel\n`/schedule` schedule manage\n`/hindi` Hindi Dub manage\n`/trending` Trending posters\n`/popular` Popular posters\n`/toprated` Top Rated posters\n`/upcoming` Upcoming edit/delete\n`/titles` my titles\n`/browse` browse posters\n`/sections` home sections pin/hide\n`/search PSYREN` add new anime\n`/episode` add episode help\n`/hide` hide title\n`/cancel` cancel')
+        "• /search <name> → add new anime\n• /skip → Skip Intro/Outro times\n\n"'Commands (tap to copy):\n`/admin` panel\n`/schedule` schedule manage\n`/hindi` Hindi Dub manage\n`/trending` Trending posters\n`/popular` Popular posters\n`/toprated` Top Rated posters\n`/upcoming` Upcoming edit/delete\n`/titles` my titles\n`/browse` browse posters\n`/sections` home sections pin/hide\n`/search PSYREN` add new anime\n`/episode` add episode help\n`/skip` Skip Intro/Outro times\n`/hide` hide title\n`/cancel` cancel')
 ADMIN_PANEL_BUTTONS = [
             [InlineKeyboardButton("🖼 Browse Posters", callback_data="adm:browse:trending"),
              InlineKeyboardButton("📺 My Titles", callback_data="adm:titles")],
@@ -455,6 +456,9 @@ async def send_titles(message: Message, edit: bool = False):
             InlineKeyboardButton("✏️ Edit", callback_data=f"adm:edit:{t['id']}"),
             InlineKeyboardButton("🗑", callback_data=f"adm:del:{t['id']}"),
         ])
+        buttons.append([InlineKeyboardButton(
+            f"⏭ Skip Intro/Outro · {t['title'][:20]}",
+            callback_data=f"adm:skip:{t['id']}")])
     buttons.append([InlineKeyboardButton("🖼 Browse Existing Posters",
                                          callback_data="adm:browse:trending"),
                     InlineKeyboardButton("🧹 Remove Duplicates",
@@ -531,7 +535,8 @@ async def add_episode(message: Message, title_row: dict, stream_url: str):
                "anilist_id": title_row.get("anilist_id", 0), "episodes": eps,
                "hindi_dub": bool(title_row.get("hindi_dub")),
                "schedule_day": title_row.get("schedule_day", ""),
-               "schedule_time": title_row.get("schedule_time", "")}
+               "schedule_time": title_row.get("schedule_time", ""),
+               **skip_fields(title_row)}
     status, _ = await site_api("PUT", f"/api/admin/titles/{title_row['id']}", payload)
     if status == 200:
         await message.reply_text(
@@ -572,6 +577,90 @@ async def send_manage(message: Message, edit: bool = False):
     else:
         await message.reply_text(text, reply_markup=InlineKeyboardMarkup(buttons))
 
+def parse_skip_range(text: str, allow_end: bool = False):
+    """'0:00-1:30' / '1:02:03-1:03:30' / outro '21:20-end' / 'clear'.
+    Returns (start,end) seconds, (-1,-1) clear, outro end -2 = video end,
+    or None if invalid."""
+    t = (text or "").strip().lower()
+    if t in ("clear", "none", "off", "remove", "no"):
+        return (-1, -1)
+    def secs(x):
+        parts = x.split(":")
+        if len(parts) == 2:
+            m, s = parts; h = 0
+        elif len(parts) == 3:
+            h, m, s = parts
+        else:
+            return None
+        if not (h.isdigit() if isinstance(h, str) else True) or \
+                not m.isdigit() or not s.isdigit() or int(s) > 59 or int(m) > 59:
+            return None
+        return int(h) * 3600 + int(m) * 60 + int(s)
+    m = re.fullmatch(r"([0-9:]+)\s*-\s*([0-9:]+|end)", t)
+    if not m:
+        return None
+    start = secs(m.group(1))
+    if start is None:
+        return None
+    if m.group(2) == "end":
+        return (start, -2) if allow_end else None
+    end = secs(m.group(2))
+    if end is None or end <= start:
+        return None
+    return (start, end)
+
+def fmt_skip(start, end) -> str:
+    try:
+        start, end = int(start), int(end)
+    except (TypeError, ValueError):
+        return "not set"
+    if start < 0:
+        return "not set"
+    f = lambda x: f"{x // 60}:{x % 60:02d}"
+    return f"{f(start)}-{'end' if end == -2 else f(end)}"
+
+def skip_fields(row: dict) -> dict:
+    return {k: int(row.get(k) if row.get(k) is not None else -1)
+            for k in ("intro_start", "intro_end", "outro_start", "outro_end")}
+
+async def send_skip_menu(message, row: dict, edit: bool = True, back="adm:skip"):
+    text = (f"⏭ **Skip Intro/Outro — {row['title']}**\n"
+            f"Intro: {fmt_skip(row.get('intro_start'), row.get('intro_end'))}\n"
+            f"Outro: {fmt_skip(row.get('outro_start'), row.get('outro_end'))}\n\n"
+            "Same times apply to all episodes. No time = no button.")
+    buttons = [
+        [InlineKeyboardButton("🎬 Set Intro", callback_data=f"adm:skipintro:{row['id']}"),
+         InlineKeyboardButton("🏁 Set Outro", callback_data=f"adm:skipoutro:{row['id']}")],
+        [InlineKeyboardButton("🧹 Clear Both", callback_data=f"adm:skipclear:{row['id']}")],
+        nav_row(back)]
+    if edit:
+        await edit_or_reply(message, text, buttons)
+    else:
+        await message.reply_text(text, reply_markup=InlineKeyboardMarkup(buttons))
+
+async def send_skip_list(message: Message, edit: bool = False):
+    status, data = await site_api("GET", "/api/admin/titles")
+    if status != 200:
+        await message.reply_text("❌ Admin login failed. Check ADMIN_PASSWORD.")
+        return
+    results = data.get("results", [])
+    if not results:
+        await message.reply_text("No titles yet. Upload an episode first, then /skip.",
+            reply_markup=InlineKeyboardMarkup([BACK_BTN]))
+        return
+    lines, buttons = [], []
+    for t in results[:12]:
+        lines.append(f"• **{t['title']}** — Intro {fmt_skip(t.get('intro_start'), t.get('intro_end'))}"
+                     f" · Outro {fmt_skip(t.get('outro_start'), t.get('outro_end'))}")
+        buttons.append([InlineKeyboardButton(f"⏭ {t['title'][:30]}",
+                                             callback_data=f"adm:skip:{t['id']}")])
+    buttons.append(BACK_BTN)
+    text = "⏭ **Skip Intro/Outro** — pick anime:\n" + "\n".join(lines)
+    if edit:
+        await edit_or_reply(message, text, buttons)
+    else:
+        await message.reply_text(text, reply_markup=InlineKeyboardMarkup(buttons))
+
 async def update_title_fields(message: Message, title_id: int, **changes):
     _, data = await site_api("GET", "/api/admin/titles")
     row = next((t for t in data.get("results", []) if t["id"] == title_id), None)
@@ -588,7 +677,8 @@ async def update_title_fields(message: Message, title_id: int, **changes):
                "anilist_id": row.get("anilist_id", 0), "episodes": eps,
                "hindi_dub": bool(row.get("hindi_dub")),
                "schedule_day": row.get("schedule_day", ""),
-               "schedule_time": row.get("schedule_time", "")}
+               "schedule_time": row.get("schedule_time", ""),
+               **skip_fields(row)}
     payload.update(changes)
     status, _ = await site_api("PUT", f"/api/admin/titles/{title_id}", payload)
     return row if status == 200 else None
@@ -716,6 +806,12 @@ async def episode_cmd(_, message: Message):
         reply_markup=InlineKeyboardMarkup([
             [InlineKeyboardButton("🖼 Browse Posters", callback_data="adm:browse:trending")],
             BACK_BTN]))
+
+@bot.on_message(filters.command("skip") & filters.private)
+async def skip_cmd(_, message: Message):
+    if not await admin_guard(message):
+        return
+    await send_skip_list(message)
 
 @bot.on_message(filters.command("hide") & filters.private)
 async def hide_cmd(_, message: Message):
@@ -860,7 +956,8 @@ async def attach_parsed_episode(row: dict, parsed: dict, stream_url: str) -> str
                "anilist_id": row.get("anilist_id", 0), "episodes": eps,
                "hindi_dub": bool(row.get("hindi_dub")),
                "schedule_day": row.get("schedule_day", ""),
-               "schedule_time": row.get("schedule_time", "")}
+               "schedule_time": row.get("schedule_time", ""),
+               **skip_fields(row)}
     status, _ = await site_api("PUT", f"/api/admin/titles/{row['id']}", payload)
     return result if status == 200 else "failed"
 
@@ -1042,8 +1139,10 @@ async def admin_callback(_, cq):
         import json as _json
         eps = len(_json.loads(row.get("episodes") or "[]")) if row else 0
         dub = "🇮🇳 Hindi Dub ON" if row and row.get("hindi_dub") else "Hindi Dub OFF"
+        skip_line = (f"⏭ Intro {fmt_skip(row.get('intro_start'), row.get('intro_end'))}"
+                     f" · Outro {fmt_skip(row.get('outro_start'), row.get('outro_end'))}\n") if row else ""
         await edit_or_reply(cq.message,
-            f"🖼 **{title}**\n{eps} episode(s) added · {dub}\n"
+            f"🖼 **{title}**\n{eps} episode(s) added · {dub}\n{skip_line}"
             f"▶️ {WEBSITE_URL}/anime/{aid}",
             [[InlineKeyboardButton("➕ Add Episode",
                                    callback_data=f"adm:posterep:{aid}")],
@@ -1053,11 +1152,49 @@ async def admin_callback(_, cq):
                                    callback_data=f"adm:posterdub:{aid}"),
               InlineKeyboardButton("🗓 Schedule",
                                    callback_data=f"adm:postersched:{aid}")],
+             [InlineKeyboardButton("⏭ Skip Intro/Outro",
+                                   callback_data=f"adm:posterskip:{aid}")],
              [InlineKeyboardButton("📌 Pin Trending",
                                    callback_data=f"adm:posterpin:trending:{aid}"),
               InlineKeyboardButton("🚫 Hide",
                                    callback_data=f"adm:posterhide:{aid}")],
              nav_row("adm:browse:trending", "⬅️ Back to Posters")])
+        return
+    if data == "adm:skip":
+        await send_skip_list(cq.message, edit=True); return
+    if data.startswith("adm:posterskip:"):
+        aid = int(data.split(":")[2])
+        row = await ensure_title(aid)
+        if row:
+            row = await fresh_row(title_id=row["id"]) or row
+            await send_skip_menu(cq.message, row, back=f"adm:poster:{aid}")
+        else:
+            await edit_or_reply(cq.message, "❌ Could not create title. Check ADMIN_PASSWORD match.",
+                                [nav_row(f"adm:poster:{aid}")])
+        return
+    if data.startswith("adm:skip:"):
+        tid = int(data.split(":")[2])
+        row = await fresh_row(title_id=tid)
+        if row:
+            await send_skip_menu(cq.message, row)
+        return
+    if data.startswith(("adm:skipintro:", "adm:skipoutro:")):
+        kind = "intro" if data.startswith("adm:skipintro:") else "outro"
+        tid = int(data.split(":")[2])
+        _pending[uid] = {"step": f"skip_{kind}", "title_id": tid}
+        example = "`0:00-1:30`" if kind == "intro" else "`21:20-end` or `21:20-22:50`"
+        await edit_or_reply(cq.message,
+            f"⏭ Send {kind} time like {example}\n"
+            "Format `mm:ss-mm:ss`, or send `clear` for no button:",
+            [nav_row(f"adm:skip:{tid}")])
+        return
+    if data.startswith("adm:skipclear:"):
+        tid = int(data.split(":")[2])
+        row = await update_title_fields(cq.message, tid, intro_start=-1,
+            intro_end=-1, outro_start=-1, outro_end=-1)
+        if row:
+            row = await fresh_row(title_id=tid) or row
+            await send_skip_menu(cq.message, row)
         return
     if data.startswith("adm:posterep:"):
         aid = int(data.split(":")[2])
@@ -1439,7 +1576,7 @@ async def admin_callback(_, cq):
         return
 
 @bot.on_message(filters.private & filters.text & ~filters.command(
-    ["start", "help", "website", "ping", "id", "admin", "titles", "search", "manage", "schedule", "hindi", "hindidub", "trending", "popular", "toprated", "top", "episode", "quality", "addepisode", "sections", "upcoming", "hide", "cancel", "browse", "session"]))
+    ["start", "help", "website", "ping", "id", "admin", "titles", "search", "manage", "schedule", "hindi", "hindidub", "trending", "popular", "toprated", "top", "episode", "quality", "addepisode", "sections", "upcoming", "hide", "cancel", "browse", "session", "skip"]))
 async def admin_text(_, message: Message):
     pending = _pending.get(message.from_user.id, {})
     if pending.get("step") == "edit_title" and is_admin(message):
@@ -1450,6 +1587,31 @@ async def admin_text(_, message: Message):
         await message.reply_text(
             f"✏️ Renamed to **{new_name}**" if row else "❌ Rename failed.")
         await send_titles(message)
+        return
+    if pending.get("step") in ("skip_intro", "skip_outro") and is_admin(message):
+        kind = pending["step"].split("_")[1]
+        parsed = parse_skip_range(message.text, allow_end=(kind == "outro"))
+        if parsed is None:
+            await message.reply_text(
+                "❌ Wrong format. Send like `0:00-1:30`"
+                + (" or `21:20-end`" if kind == "outro" else "")
+                + ", or `clear`:",
+                reply_markup=InlineKeyboardMarkup(
+                    [nav_row(f"adm:skip:{pending['title_id']}")]))
+            return
+        _pending.pop(message.from_user.id, None)
+        row = await update_title_fields(
+            message, pending["title_id"],
+            **{f"{kind}_start": parsed[0], f"{kind}_end": parsed[1]})
+        if row:
+            row = await fresh_row(title_id=pending["title_id"]) or row
+            await message.reply_text(
+                f"✅ **{row['title']}** {kind}: "
+                f"{fmt_skip(parsed[0], parsed[1])}"
+                + (" (no button)" if parsed[0] < 0 else ""))
+            await send_skip_menu(message, row, edit=False)
+        else:
+            await message.reply_text("❌ Failed to save. Check ADMIN_PASSWORD match.")
         return
     if pending.get("step") == "sched_time" and is_admin(message):
         time_text = message.text.strip()
@@ -1561,7 +1723,8 @@ async def media_handler(client: Client, message: Message):
                        "anilist_id": row.get("anilist_id", 0), "episodes": eps,
                        "hindi_dub": bool(row.get("hindi_dub")),
                        "schedule_day": row.get("schedule_day", ""),
-                       "schedule_time": row.get("schedule_time", "")}
+                       "schedule_time": row.get("schedule_time", ""),
+                       **skip_fields(row)}
             status, _ = await site_api(
                 "PUT", f"/api/admin/titles/{row['id']}", payload)
             await status.delete()
