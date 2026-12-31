@@ -315,18 +315,54 @@ COMMANDS_TEXT = (
     "`/hide` Hide title\n"
     "`/cancel` Cancel")
 
-@bot.on_message(filters.command(["start", "help"]) & filters.private)
+# /start is a short welcome. /help is the full guide. Not the same message.
+START_TEXT = ui(
+    "👋 <b>Welcome to Anicore</b>",
+    "Forward episodes here — I add them to your website.\n"
+    "Video auto-deletes from PM after adding.\n\n"
+    "Tap a button below, or send /help.")
+START_BUTTONS = [
+    [InlineKeyboardButton("🛠 Admin Panel", callback_data="adm:panel"),
+     InlineKeyboardButton("🖼 Browse Posters",
+                          callback_data="adm:browse:trending")],
+    [InlineKeyboardButton("📺 My Titles", callback_data="adm:titles"),
+     InlineKeyboardButton("❓ Help", callback_data="adm:help")],
+]
+
+HELP_TEXT = ui(
+    "❓ <b>Help — How to Use</b>",
+    "Forward episodes in bulk. Filename S01E10 auto-adds.",
+    "<b>Add episodes (easy)</b>\n"
+    "1. Forward episodes here, bulk is ok\n"
+    "2. I read anime, episode, quality from filename\n"
+    "3. ✅ Added message comes, video deletes from PM\n"
+    "No match? I show buttons — tap correct anime.\n\n"
+    "<b>One video</b>\n"
+    "Send video → tap ➕ Add to Website → pick anime.\n\n"
+    "<b>Extra quality</b>\n"
+    "Forward same episode in 480p / 720p / 1080p.\n"
+    "Or /browse → poster → Add Quality.\n\n"
+    "<b>Good to know</b>\n"
+    "🔒 Playback only inside your website.\n"
+    "⏭ Skip Intro/Outro: /skip, set time one time.\n"
+    "🇮🇳 Hindi Dub + schedule: /schedule\n\n"
+    + COMMANDS_TEXT)
+HELP_BUTTONS = [
+    [InlineKeyboardButton("🛠 Admin Panel", callback_data="adm:panel"),
+     InlineKeyboardButton("🖼 Browse Posters",
+                          callback_data="adm:browse:trending")],
+    [InlineKeyboardButton("⬅️ Back", callback_data="adm:start")],
+]
+
+@bot.on_message(filters.command("start") & filters.private)
 async def start_cmd(_, message: Message):
-    await message.reply_text(ui(
-        "👋 <b>Anicore Stream Bot</b>",
-        "Forward episodes here — I add them to your website.\n"
-        "Video auto-deletes from PM after adding.",
-        "<b>Easy way</b>\n"
-        "1. Forward episodes in bulk (filename S01E10)\n"
-        "2. I auto-add episode + quality\n"
-        "3. ✅ Added message comes, video is removed\n\n"
-        "🔒 Playback is website-only. Direct links do not play.\n\n"
-        + COMMANDS_TEXT))
+    await message.reply_text(
+        START_TEXT, reply_markup=InlineKeyboardMarkup(START_BUTTONS))
+
+@bot.on_message(filters.command("help") & filters.private)
+async def help_cmd(_, message: Message):
+    await message.reply_text(
+        HELP_TEXT, reply_markup=InlineKeyboardMarkup(HELP_BUTTONS))
 
 
 @bot.on_message(filters.command("website") & filters.private)
@@ -1270,6 +1306,14 @@ async def send_browse(message: Message, section: str, edit: bool = False):
 async def admin_callback(_, cq):
     uid = cq.from_user.id
     data = cq.data
+    if data == "adm:help":
+        await cq.answer()
+        await edit_or_reply(cq.message, HELP_TEXT, HELP_BUTTONS)
+        return
+    if data == "adm:start":
+        await cq.answer()
+        await edit_or_reply(cq.message, START_TEXT, START_BUTTONS)
+        return
     if not ADMIN_PASSWORD or (ADMIN_USER_IDS or ALLOWED_USER_IDS) and \
             uid not in (ADMIN_USER_IDS or ALLOWED_USER_IDS):
         await cq.answer("Admin only", show_alert=True)
@@ -1497,8 +1541,10 @@ async def admin_callback(_, cq):
             pins = cfg.get(key, [])
             lines.append(f"{label}: " + (", ".join(x["title"] for x in pins) or "auto"))
         lines.append(f"🚫 Hidden: {len(cfg.get('hidden', []))} title(s)")
-        await edit_or_reply(cq.message,
-            "🏠 **Homepage Sections**\n" + "\n".join(lines),
+        await edit_or_reply(cq.message, ui(
+            "📌 <b>Homepage Sections</b>",
+            "Pin = title shows first. Rest is auto.",
+            "\n".join(esc(line) for line in lines)),
             [[InlineKeyboardButton(f"📌 Pin to {label}",
                                    callback_data=f"sec:pin:{key}")]
              for key, label in SECTIONS.items()] +
