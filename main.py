@@ -355,8 +355,56 @@ async def prompt_message(pending: dict):
 async def delete_user_message(message):
     try:
         await message.delete()
+        return True
+    except Exception as e:  # noqa: BLE001
+        log.warning("could not delete user message %s: %s",
+                    getattr(message, "id", None), e)
+        return False
+
+def source_ref(message, stored_in_bin: bool) -> dict:
+    """Remember the forwarded video so it can be removed from the PM once
+    its link is made and saved."""
+    return {"source_chat_id": message.chat.id,
+            "source_message_id": message.id,
+            "source_stored": bool(stored_in_bin)}
+
+async def delete_source_video(chat_id, message_id, stored_in_bin) -> bool:
+    """Delete the forwarded video from the private chat, keeping the PM
+    clean. Only when a copy is safely in the bin channel: without a bin
+    copy the stream link points at this PM video itself, so deleting it
+    would break playback. Private chats only (positive chat id) — bots
+    may delete incoming PM messages; a group video is not ours to remove."""
+    if not stored_in_bin or not chat_id or chat_id < 0 or not message_id:
+        return False
+    try:
+        await bot.delete_messages(chat_id, message_id)
+        return True
+    except Exception as e:  # noqa: BLE001
+        log.warning("could not delete source video %s/%s: %s",
+                    chat_id, message_id, e)
+        return False
+
+async def delete_source_or_warn(chat_id, message_id, stored_in_bin) -> bool:
+    if chat_id and chat_id < 0:
+        return False  # group chat: leave the video, no warning
+    if await delete_source_video(chat_id, message_id, stored_in_bin):
+        return True
+    text = ("⚠️ Video kept in PM: BIN_CHANNEL_ID is not set, so the link "
+            "needs this video." if not stored_in_bin else
+            "⚠️ Link saved, but Telegram did not delete the video from PM. "
+            "You can delete it manually.")
+    try:
+        await bot.send_message(chat_id, text)
     except Exception:  # noqa: BLE001
         pass
+    return False
+
+async def delete_pending_source(pending: dict) -> bool:
+    if pending and pending.get("source_message_id"):
+        return await delete_source_or_warn(
+            pending.get("source_chat_id"), pending.get("source_message_id"),
+            pending.get("source_stored"))
+    return False
 
 async def edit_prompt(pending: dict, fallback, text, buttons=None):
     """Edit the original bot prompt; only reply new if it is gone."""
@@ -415,7 +463,8 @@ async def session_cmd(_, message: Message):
 ADMIN_PANEL_TEXT = (
         "🛠 **Anicore Admin**\n\n"
         "Easiest flow:\n"
-        "1️⃣ Forward episodes in bulk — filename S01E10 auto-adds\n"
+        "1️⃣ Forward episodes in bulk — filename S01E10 auto-adds, "
+        "video auto-deletes from PM after adding\n"
         "   Or send one video file here\n"
         "2️⃣ Tap **➕ Add to Website**\n"
         "3️⃣ Pick an existing title, or search AniList for a new one\n"
@@ -574,7 +623,8 @@ async def fetch_anilist(anilist_id: str):
         async with session.get(url, timeout=_aio.ClientTimeout(total=30)) as r:
             return await r.json(content_type=None)
 
-async def add_episode(message: Message, title_row: dict, stream_url: str):
+async def add_episode(message: Message, title_row: dict,
+                      stream_url: str) -> bool:
     import json as _json
     try:
         eps = _json.loads(title_row.get("episodes") or "[]")
@@ -591,12 +641,17 @@ async def add_episode(message: Message, title_row: dict, stream_url: str):
                **skip_fields(title_row)}
     status, _ = await site_api("PUT", f"/api/admin/titles/{title_row['id']}", payload)
     if status == 200:
-        await message.reply_text(
+        # Plain message, not a reply: the video is deleted next, and a
+        # quoted reply would keep its thumbnail/filename in the PM.
+        await bot.send_message(
+            message.chat.id,
             f"✅ Added **Episode {next_n}** to **{title_row['title']}**\n"
             f"▶️ {WEBSITE_URL}/watch/{title_row['id']}",
             link_preview_options=LinkPreviewOptions(is_disabled=True))
-    else:
-        await message.reply_text("❌ Failed to save episode on website.")
+        return True
+    await bot.send_message(message.chat.id,
+                           "❌ Failed to save episode on website.")
+    return False
 
 
 async def send_manage(message: Message, edit: bool = False, note: str = ""):
@@ -1042,7 +1097,8 @@ async def fresh_row(anilist_id: int = 0, title_id: int = 0, title: str = ""):
                      if normalize_title(t.get("title", "")) == want), None)
     return None
 
-async def bulk_auto_add(message: Message, parsed: dict, stream_url: str) -> bool:
+async def bulk_auto_add(message: Message, parsed: dict, stream_url: str,
+                        stored_in_bin: bool = False) -> bool:
     """Try automatic attach. True if handled (added/skipped/buttons sent)."""
     async with _bulk_lock:
         row = await fresh_row(title=parsed["title"])
@@ -1062,13 +1118,20 @@ async def bulk_auto_add(message: Message, parsed: dict, stream_url: str) -> bool
                 "skipped": f"⏭ Skipped duplicate {label}",
                 "failed": f"❌ Failed to save {label}. Check ADMIN_PASSWORD.",
             }[result]
-            await message.reply_text(text,
+            await bot.send_message(
+                message.chat.id, text,
                 link_preview_options=LinkPreviewOptions(is_disabled=True))
+            if result != "failed":
+                # Link made and saved: remove the video, PM stays clean.
+                # On failure the video stays so it can be forwarded again.
+                await delete_source_or_warn(
+                    message.chat.id, message.id, stored_in_bin)
             return True
     # No match: offer AniList search results as buttons for this file.
     token = hashlib.sha256(
         f"{message.chat.id}:{message.id}:{stream_url}".encode()).hexdigest()[:12]
-    _bulk_pending[token] = {**parsed, "stream_url": stream_url}
+    _bulk_pending[token] = {**parsed, "stream_url": stream_url,
+                            **source_ref(message, stored_in_bin)}
     buttons = []
     try:
         import aiohttp as _aio
@@ -1087,7 +1150,8 @@ async def bulk_auto_add(message: Message, parsed: dict, stream_url: str) -> bool
             callback_data=f"bulk:ani:{token}:{m.get('id')}")])
     buttons.append([InlineKeyboardButton(
         "➕ Add to Website (manual)", callback_data="adm:add:pending")])
-    await message.reply_text(
+    await bot.send_message(
+        message.chat.id,
         f"🔎 No match for **{parsed['title']}** "
         f"S{parsed['season']:02d}E{parsed['episode']:02d}. "
         "Tap correct anime, episode adds automatically:",
@@ -1178,6 +1242,8 @@ async def admin_callback(_, cq):
             f"🎚 Quality added **{row['title']}** {label}" if result == "quality" else
             f"⏭ Skipped duplicate {label}" if result == "skipped" else
             "❌ Failed to save. Check ADMIN_PASSWORD match.")
+        if result != "failed":
+            await delete_pending_source(parsed)
         return
     if data == "adm:dedupe":
         status, result = await site_api("POST", "/api/admin/dedupe", {})
@@ -1567,8 +1633,12 @@ async def admin_callback(_, cq):
         await send_titles(cq.message, edit=True)
         return
     if data.startswith("adm:add:"):
-        keep = _pending.get(uid, {}).get("stream_url", "")
-        _pending[uid] = {"step": "pick_title", "stream_url": keep}
+        old = _pending.get(uid, {})
+        _pending[uid] = {"step": "pick_title",
+                         "stream_url": old.get("stream_url", ""),
+                         **{k: old[k] for k in ("source_chat_id",
+                             "source_message_id", "source_stored")
+                            if k in old}}
         await send_titles(cq.message, edit=True)
         return
     if data.startswith("adm:pick:"):
@@ -1582,7 +1652,8 @@ async def admin_callback(_, cq):
         row = next((t for t in data2.get("results", [])
                     if t["id"] == int(data.split(":")[2])), None)
         if row:
-            await add_episode(cq.message, row, pending["stream_url"])
+            if await add_episode(cq.message, row, pending["stream_url"]):
+                await delete_pending_source(pending)
             _pending.pop(uid, None)
         return
     if data.startswith("adm:dub:"):
@@ -1631,6 +1702,8 @@ async def admin_callback(_, cq):
                    ". Now send a video and tap ➕ Add to Website.")
                 + f"\n▶️ {WEBSITE_URL}/anime/{m.get('id')}",
                 [BACK_BTN])
+            if eps:
+                await delete_pending_source(pending)
             _pending.pop(uid, None)
         else:
             await edit_or_reply(cq.message,
@@ -1781,7 +1854,11 @@ async def media_handler(client: Client, message: Message):
     name = media_name(message, media)
     size = getattr(media, "file_size", 0) or 0
 
-    status = await message.reply_text("⏳ Generating your stream link…")
+    # Plain message, not a reply quoting the video: the video is deleted
+    # once its link is made, and the PM should stay clean.
+    status = await bot.send_message(message.chat.id,
+                                    "⏳ Generating your stream link…")
+    stored_in_bin = False
     try:
         if BIN_CHANNEL_ID:
             # Copy into the bin channel so the link keeps working even if the
@@ -1792,6 +1869,7 @@ async def media_handler(client: Client, message: Message):
                 await asyncio.sleep(e.value + 1)
                 stored = await message.copy(BIN_CHANNEL_ID)
             chat_id, message_id = BIN_CHANNEL_ID, stored.id
+            stored_in_bin = True
         else:
             chat_id, message_id = message.chat.id, message.id
     except Exception as e:  # noqa: BLE001
@@ -1810,9 +1888,11 @@ async def media_handler(client: Client, message: Message):
             parse_episode_filename(message.caption or "")
         if parsed:
             if message.from_user:
-                _pending[message.from_user.id] = {"stream_url": stream_url}
+                _pending[message.from_user.id] = {
+                    "stream_url": stream_url,
+                    **source_ref(message, stored_in_bin)}
             await status.delete()
-            await bulk_auto_add(message, parsed, stream_url)
+            await bulk_auto_add(message, parsed, stream_url, stored_in_bin)
             return
     if pending.get("step") == "await_video_quality" and pending.get("title_id"):
         import json as _json
@@ -1825,9 +1905,11 @@ async def media_handler(client: Client, message: Message):
                 eps = _json.loads(row.get("episodes") or "[]")
             except Exception:  # noqa: BLE001
                 eps = []
+            found = False
             for e in eps:
                 if e.get("n") == pending["ep_n"]:
                     e.setdefault("qualities", {})[pending["quality"]] = stream_url
+                    found = True
             payload = {"title": row["title"], "image": row.get("image", ""),
                        "description": row.get("description", ""),
                        "anilist_id": row.get("anilist_id", 0), "episodes": eps,
@@ -1835,13 +1917,18 @@ async def media_handler(client: Client, message: Message):
                        "schedule_day": row.get("schedule_day", ""),
                        "schedule_time": row.get("schedule_time", ""),
                        **skip_fields(row)}
-            status, _ = await site_api(
+            save_status, _ = await site_api(
                 "PUT", f"/api/admin/titles/{row['id']}", payload)
             await status.delete()
-            await message.reply_text(
+            ok = found and save_status == 200
+            await bot.send_message(
+                message.chat.id,
                 f"🎚 **{pending['quality']}p** added to "
                 f"**{row['title']}** Episode {pending['ep_n']}"
-                if status == 200 else "❌ Failed to save quality.")
+                if ok else "❌ Failed to save quality.")
+            if ok:
+                await delete_source_or_warn(
+                    message.chat.id, message.id, stored_in_bin)
             return
     if pending.get("step") == "await_video" and pending.get("title_id"):
         _, data = await site_api("GET", "/api/admin/titles")
@@ -1850,7 +1937,9 @@ async def media_handler(client: Client, message: Message):
         _pending.pop(message.from_user.id, None)
         if row:
             await status.delete()
-            await add_episode(message, row, stream_url)
+            if await add_episode(message, row, stream_url):
+                await delete_source_or_warn(
+                    message.chat.id, message.id, stored_in_bin)
             return
     embed_code = (
         f'<iframe src="{watch_url}?embed=1" '
@@ -1858,7 +1947,9 @@ async def media_handler(client: Client, message: Message):
         'allow="autoplay; fullscreen; picture-in-picture" allowfullscreen></iframe>'
     )
     if message.from_user:
-        _pending[message.from_user.id] = {"stream_url": stream_url}
+        _pending[message.from_user.id] = {
+            "stream_url": stream_url,
+            **source_ref(message, stored_in_bin)}
     buttons = [[InlineKeyboardButton("➕ Add to Website", callback_data="adm:add:pending")],
                [InlineKeyboardButton("▶️ Watch Online", url=watch_url)],
                [InlineKeyboardButton("⬇️ Download", url=f"{stream_url}?dl=1")],
@@ -1878,6 +1969,12 @@ async def media_handler(client: Client, message: Message):
         reply_markup=InlineKeyboardMarkup(buttons),
         link_preview_options=LinkPreviewOptions(is_disabled=True),
     )
+    # URL is made and the file copy is in the bin channel: delete the
+    # video from the PM so it stays clean. Add to Website still works —
+    # the stream URL is kept in _pending.
+    if await delete_source_or_warn(message.chat.id, message.id,
+                                   stored_in_bin) and message.from_user:
+        _pending.get(message.from_user.id, {}).pop("source_message_id", None)
 
 
 # ------------------------------------------------------------------------ web
