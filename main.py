@@ -69,7 +69,9 @@ API_HASH = env("API_HASH")
 BOT_TOKEN = env("BOT_TOKEN")
 SECRET_KEY = env("SECRET_KEY")
 BIN_CHANNEL_ID = int(env("BIN_CHANNEL_ID", "0") or 0)
-BASE_URL = (env("BASE_URL") or env("RENDER_EXTERNAL_URL")).rstrip("/")
+BASE_URL = (env("BASE_URL") or env("RENDER_EXTERNAL_URL")
+            or (f"https://{env('RAILWAY_PUBLIC_DOMAIN')}"
+                if env("RAILWAY_PUBLIC_DOMAIN") else "")).rstrip("/")
 WEBSITE_URL = (env("WEBSITE_URL") or "https://anicoreanimes.online").rstrip("/")
 ADMIN_PASSWORD = env("ADMIN_PASSWORD")
 SESSION_STRING = env("SESSION_STRING")
@@ -816,20 +818,53 @@ def fmt_skip(start, end) -> str:
     return f"{f(start)}-{'end' if end == -2 else f(end)}"
 
 def skip_fields(row: dict) -> dict:
-    return {k: int(row.get(k) if row.get(k) is not None else -1)
-            for k in ("intro_start", "intro_end", "outro_start", "outro_end")}
+    d = {k: int(row.get(k) if row.get(k) is not None else -1)
+         for k in ("intro_start", "intro_end", "outro_start", "outro_end")}
+    d["skip_seasons"] = row.get("skip_seasons") or "{}"
+    return d
 
-async def send_skip_menu(message, row: dict, edit: bool = True, back="adm:skip", note: str = ""):
+def skip_season_map(row: dict) -> dict:
+    import json as _j
+    try:
+        o = _j.loads(row.get("skip_seasons") or "{}")
+        return o if isinstance(o, dict) else {}
+    except Exception:
+        return {}
+
+def season_skip(row: dict, season: int) -> dict:
+    x = skip_season_map(row).get(str(season))
+    if isinstance(x, dict):
+        return x
+    if season == 1:
+        return {k: row.get(k) for k in ("intro_start","intro_end","outro_start","outro_end")}
+    return {}
+
+def title_seasons(row: dict) -> list:
+    import json as _j
+    try:
+        eps = _j.loads(row.get("episodes") or "[]")
+    except Exception:
+        eps = []
+    ss = sorted({int(e.get("season") or 1) for e in eps if isinstance(e, dict)})
+    return ss or [1]
+
+async def send_skip_menu(message, row: dict, edit: bool = True, back="adm:skip", note: str = "", season: int = 1):
+    seasons = title_seasons(row)
+    if season not in seasons:
+        season = seasons[0]
+    x = season_skip(row, season)
     text = ((note + "\n") if note else "") + ui(
-        f"⏭ <b>Skip Intro/Outro</b>\n<b>{esc(row['title'])}</b>",
+        f"⏭ <b>Skip Intro/Outro</b>\n<b>{esc(row['title'])}</b> · Season {season}",
         "",
-        f"🎬 Intro: {fmt_skip(row.get('intro_start'), row.get('intro_end'))}\n"
-        f"🏁 Outro: {fmt_skip(row.get('outro_start'), row.get('outro_end'))}\n\n"
-        "Same times for all episodes.\nNo time set = no skip button.")
-    buttons = [
-        [InlineKeyboardButton("🎬 Set Intro", callback_data=f"adm:skipintro:{row['id']}"),
-         InlineKeyboardButton("🏁 Set Outro", callback_data=f"adm:skipoutro:{row['id']}")],
-        [InlineKeyboardButton("🧹 Clear Both", callback_data=f"adm:skipclear:{row['id']}")],
+        f"🎬 Intro: {fmt_skip(x.get('intro_start'), x.get('intro_end'))}\n"
+        f"🏁 Outro: {fmt_skip(x.get('outro_start'), x.get('outro_end'))}\n\n"
+        "Different time for each season.\nNo time set = no skip button.")
+    srow = [InlineKeyboardButton(("✅ " if sn == season else "") + f"S{sn}",
+            callback_data=f"adm:skip:{row['id']}:{sn}") for sn in seasons[:8]]
+    buttons = [srow,
+        [InlineKeyboardButton("🎬 Set Intro", callback_data=f"adm:skipintro:{row['id']}:{season}"),
+         InlineKeyboardButton("🏁 Set Outro", callback_data=f"adm:skipoutro:{row['id']}:{season}")],
+        [InlineKeyboardButton("🧹 Clear Season", callback_data=f"adm:skipclear:{row['id']}:{season}")],
         nav_row(back)]
     if edit:
         await edit_or_reply(message, text, buttons)
@@ -1411,28 +1446,36 @@ async def admin_callback(_, cq):
                                 [nav_row(f"adm:poster:{aid}")])
         return
     if data.startswith("adm:skip:"):
-        tid = int(data.split(":")[2])
+        parts = data.split(":"); tid = int(parts[2])
+        season = int(parts[3]) if len(parts) > 3 else 1
         row = await fresh_row(title_id=tid)
         if row:
-            await send_skip_menu(cq.message, row)
+            await send_skip_menu(cq.message, row, season=season)
         return
     if data.startswith(("adm:skipintro:", "adm:skipoutro:")):
         kind = "intro" if data.startswith("adm:skipintro:") else "outro"
-        tid = int(data.split(":")[2])
-        _pending[uid] = {"step": f"skip_{kind}", "title_id": tid, **prompt_ref(cq.message)}
+        parts = data.split(":"); tid = int(parts[2])
+        season = int(parts[3]) if len(parts) > 3 else 1
+        _pending[uid] = {"step": f"skip_{kind}", "title_id": tid, "season": season, **prompt_ref(cq.message)}
         example = "`0:00-1:30`" if kind == "intro" else "`21:20-end` or `21:20-22:50`"
         await edit_or_reply(cq.message,
-            f"⏭ Send {kind} time like {example}\n"
+            f"⏭ Season {season} {kind} time like {example}\n"
             "Format `mm:ss-mm:ss`, or send `clear` for no button:",
-            [nav_row(f"adm:skip:{tid}")])
+            [nav_row(f"adm:skip:{tid}:{season}")])
         return
     if data.startswith("adm:skipclear:"):
-        tid = int(data.split(":")[2])
-        row = await update_title_fields(cq.message, tid, intro_start=-1,
-            intro_end=-1, outro_start=-1, outro_end=-1)
+        parts = data.split(":"); tid = int(parts[2])
+        season = int(parts[3]) if len(parts) > 3 else 1
+        cur = await fresh_row(title_id=tid) or {}
+        import json as _j
+        m = skip_season_map(cur); m[str(season)] = {"intro_start":-1,"intro_end":-1,"outro_start":-1,"outro_end":-1}
+        changes = {"skip_seasons": _j.dumps(m)}
+        if season == 1:
+            changes.update(intro_start=-1, intro_end=-1, outro_start=-1, outro_end=-1)
+        row = await update_title_fields(cq.message, tid, **changes)
         if row:
             row = await fresh_row(title_id=tid) or row
-            await send_skip_menu(cq.message, row)
+            await send_skip_menu(cq.message, row, season=season)
         return
     if data.startswith("adm:posterep:"):
         aid = int(data.split(":")[2])
@@ -1864,9 +1907,19 @@ async def admin_text(_, message: Message):
                 + ", or `clear`:",
                 [nav_row(f"adm:skip:{pending['title_id']}")])
             return
-        row = await update_title_fields(
-            pm or message, pending["title_id"],
-            **{f"{kind}_start": parsed[0], f"{kind}_end": parsed[1]})
+        season = int(pending.get("season") or 1)
+        cur = await fresh_row(title_id=pending["title_id"]) or {}
+        import json as _j
+        m = skip_season_map(cur)
+        x = dict(season_skip(cur, season))
+        x[f"{kind}_start"], x[f"{kind}_end"] = parsed
+        for k in ("intro_start","intro_end","outro_start","outro_end"):
+            x[k] = int(x.get(k) if x.get(k) is not None else -1)
+        m[str(season)] = x
+        changes = {"skip_seasons": _j.dumps(m)}
+        if season == 1:
+            changes.update({f"{kind}_start": parsed[0], f"{kind}_end": parsed[1]})
+        row = await update_title_fields(pm or message, pending["title_id"], **changes)
         if not row:
             await edit_prompt(pending, message,
                 "❌ Failed to save. Check ADMIN_PASSWORD match. Send again:",
@@ -1879,10 +1932,10 @@ async def admin_text(_, message: Message):
                 f"{fmt_skip(parsed[0], parsed[1])}"
                 + (" (no button)" if parsed[0] < 0 else ""))
         if pm:
-            await send_skip_menu(pm, row, edit=True, note=note)
+            await send_skip_menu(pm, row, edit=True, note=note, season=season)
         else:
             await message.reply_text(note)
-            await send_skip_menu(message, row, edit=False)
+            await send_skip_menu(message, row, edit=False, season=season)
         return
 
     if step == "sched_time":
@@ -2568,7 +2621,7 @@ async def main() -> None:
     await register_commands()
 
     # Notify admins on every restart (e.g. after a GitHub commit deploy)
-    commit = env("RENDER_GIT_COMMIT")[:7]
+    commit = (env("RENDER_GIT_COMMIT") or env("RAILWAY_GIT_COMMIT_SHA"))[:7]
     for uid in (ADMIN_USER_IDS or ALLOWED_USER_IDS):
         try:
             await bot.send_message(
